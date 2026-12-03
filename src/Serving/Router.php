@@ -24,9 +24,11 @@ use Symfony\Component\HttpKernel\KernelEvents;
  * A path miss or cold cache returns without touching the response, letting the
  * app handle the request normally.
  *
- * Each artefact is also answered at the aliases {@see ContentTypes::resolve()}
- * knows (``/agents.md``, ``/.well-known/agent-skills``), with the same bytes
- * and headers.
+ * Each artefact is also answered at the aliases the served set knows
+ * (``/agents.md``, ``/.well-known/agent-skills``), with the same bytes and
+ * headers. The set is the one the cache was pulled against
+ * ({@see ArtefactCache::served()}): the origin marker's, or the compiled
+ * {@see ContentTypes} for a marker without one.
  *
  * Alongside the artefact set it answers three paths that are deliberately not
  * {@see ContentTypes} entries, because none is fetched: the generated API
@@ -169,8 +171,9 @@ final class Router implements EventSubscriberInterface
         // (8-128 chars) to keep ``/llms.txt`` reaching the artefact handler; the
         // order here reaches the same outcome structurally, so a served file can
         // never be shadowed by whatever a marker happens to carry.
-        $artefact = ContentTypes::resolve($path);
-        $type = ContentTypes::forPath($artefact);
+        $served = $this->cache->served();
+        $artefact = $served->resolve($path);
+        $type = $served->contentType($artefact);
         if (null === $type) {
             // The sitemap is matched before the key for the same structural
             // reason the artefact map is matched before both: ``ai-sitemap.xml``

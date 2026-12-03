@@ -31,6 +31,47 @@ final class BreadcrumbTest extends TestCase
         }
         JSON;
 
+    public function testTheMarkersPresenceOriginWinsOverAiJson(): void
+    {
+        $marker = '{"version":"2026-12-03-090000","presenceOrigin":"https://acme.globetrotters.ai"}';
+
+        self::assertSame('https://acme.globetrotters.ai', Breadcrumb::origin($marker, self::AI_JSON));
+        self::assertSame('https://acme.globetrotters.ai', Breadcrumb::origin($marker, null));
+    }
+
+    public function testAPortIsKeptInThePresenceOrigin(): void
+    {
+        self::assertSame('http://localhost:8080', Breadcrumb::presenceOriginFrom('{"presenceOrigin":"http://localhost:8080"}'));
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function markersWithoutAUsableOrigin(): iterable
+    {
+        yield 'no marker' => [''];
+        yield 'synthesized marker' => ['{"generator":"globetrotters-apex-symfony-bundle","version":"v1","source":"synthesized"}'];
+        yield 'not a string' => ['{"presenceOrigin":42}'];
+        yield 'upper case' => ['{"presenceOrigin":"https://AI.acme.example"}'];
+        yield 'trailing slash' => ['{"presenceOrigin":"https://ai.acme.example/"}'];
+        yield 'with a path' => ['{"presenceOrigin":"https://ai.acme.example/llms.txt"}'];
+        yield 'not http' => ['{"presenceOrigin":"javascript:alert(1)"}'];
+        yield 'userinfo' => ['{"presenceOrigin":"https://evil@ai.acme.example"}'];
+        yield 'trailing newline' => ['{"presenceOrigin":"https://ai.acme.example\\n"}'];
+    }
+
+    /**
+     * An absent or malformed presenceOrigin is ignored, and ai.json decides
+     * exactly as before (the conformance vectors pin that derivation).
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('markersWithoutAUsableOrigin')]
+    public function testWithoutAUsablePresenceOriginAiJsonDecides(string $marker): void
+    {
+        self::assertSame('', Breadcrumb::presenceOriginFrom($marker));
+        self::assertSame('https://ai.acme.example', Breadcrumb::origin($marker, self::AI_JSON));
+        self::assertSame('', Breadcrumb::origin($marker, null));
+    }
+
     public function testOriginComesFromRelatedFiles(): void
     {
         self::assertSame('https://ai.acme.example', Breadcrumb::originFrom(self::AI_JSON));

@@ -99,6 +99,11 @@ return static function (ContainerConfigurator $container): void {
             param('kernel.environment'),
             service(RefreshFailure::class),
             service(PoolFailureLog::class),
+            service('logger')->nullOnInvalid(),
+            service(BreadcrumbOptions::class),
+            // A path only the origin marker names is refused where the app
+            // routes it. Absent without symfony/routing, then nothing is.
+            service('router')->nullOnInvalid(),
         ]);
 
     // Outside the pool: a pool that refused the bundle refuses this too.

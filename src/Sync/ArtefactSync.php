@@ -9,15 +9,28 @@ use Globetrotters\AiPresenceBundle\Cache\ArtefactCache;
 use Globetrotters\AiPresenceBundle\Cache\PoolFailureLog;
 use Globetrotters\AiPresenceBundle\Client\FetcherInterface;
 use Globetrotters\AiPresenceBundle\Client\FetchResult;
+use Globetrotters\AiPresenceBundle\Serving\Breadcrumb;
 use Globetrotters\AiPresenceBundle\Serving\ContentTypes;
 use Globetrotters\AiPresenceBundle\Serving\IndexNowKey;
+use Globetrotters\AiPresenceBundle\Serving\ServedSet;
+use Globetrotters\AiPresenceBundle\Settings\BreadcrumbOptions;
 use Globetrotters\AiPresenceBundle\Settings\Options;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\Clock\ClockInterface;
+use Symfony\Component\Routing\Exception\MethodNotAllowedException;
+use Symfony\Component\Routing\Exception\NoConfigurationException;
+use Symfony\Component\Routing\Exception\ResourceNotFoundException;
+use Symfony\Component\Routing\Matcher\UrlMatcherInterface;
 
 /**
  * One refresh: fetch the full required artefact set and only overwrite the
  * cache when every required file fetched successfully, so a partial upstream
  * never replaces a good bundle.
+ *
+ * The required set is the origin marker's ``served.files`` when the marker
+ * carries a usable one (since 0.14.0), the compiled tables otherwise
+ * ({@see ServedSet}). A file cached by an earlier pull that the new set does
+ * not list keeps serving until the origin answers 404 for it.
  */
 final class ArtefactSync
 {
@@ -38,6 +51,9 @@ final class ArtefactSync
         private readonly string $environment = '',
         private readonly ?RefreshFailure $failure = null,
         private readonly ?PoolFailureLog $poolLog = null,
+        private readonly ?LoggerInterface $logger = null,
+        private readonly ?BreadcrumbOptions $breadcrumb = null,
+        private readonly ?UrlMatcherInterface $routes = null,
     ) {
     }
 
@@ -55,9 +71,13 @@ final class ArtefactSync
             return $this->fail([\sprintf('website_url must be an https:// URL, got "%s"; nothing was fetched and the last good bundle keeps serving.', $baseUrl)]);
         }
 
+        // First, since its served set decides what else to pull.
+        $markerResult = $this->client->fetch($baseUrl.'/'.ContentTypes::VERSION_MARKER);
+        $served = $this->servedSet($this->decodeMarker($markerResult));
+
         $files = [];
         $errors = [];
-        foreach ($this->requiredPaths() as $path) {
+        foreach ($served->files() as $path => $type) {
             $result = $this->client->fetch($baseUrl.'/'.$path);
             if (!$result->isOk()) {
                 $reason = $result->isTransportError() ? $result->errorMessage() : (string) $result->status();
@@ -68,7 +88,7 @@ final class ArtefactSync
                 $errors[] = $this->describeFailure($path, 'response body exceeds the size limit');
                 continue;
             }
-            $problem = self::unpublishableJson($path, $result->body());
+            $problem = self::unpublishableJson($type, $result->body());
             if (null !== $problem) {
                 $errors[] = \sprintf('Rejected /%s (%s).', $path, $problem);
                 continue;
@@ -91,8 +111,13 @@ final class ArtefactSync
             return $this->fail(['Every artefact came back empty; keeping the last good bundle.']);
         }
 
+        // Only once the required set is complete: a failed pull keeps the
+        // whole last good generation, kept files included.
+        [$kept, $served] = $this->keepUnlisted($baseUrl, $served);
+        $files += $kept;
+
         $contentHash = $this->contentHash($files);
-        $marker = $this->resolveVersionMarker($baseUrl, $contentHash);
+        $marker = $this->resolveVersionMarker($markerResult, $contentHash);
 
         $files[ContentTypes::VERSION_MARKER] = $marker['body'];
 
@@ -105,7 +130,7 @@ final class ArtefactSync
         $reason = '';
         $this->poolLog?->clear();
         try {
-            $stored = $this->cache->store($files, $marker['version'], $this->clock->now()->getTimestamp());
+            $stored = $this->cache->store($files, $marker['version'], $this->clock->now()->getTimestamp(), $served);
         } catch (\Throwable $error) {
             // Keep the backend's own message: a misconfigured or unreachable
             // cache pool is otherwise indistinguishable from one that simply
@@ -158,6 +183,7 @@ final class ArtefactSync
 
         $this->options->updateState($state);
         $this->failure?->clear();
+        $this->reportBreadcrumbOrigin($marker['body'], $files['ai.json'] ?? null);
 
         return new SyncResult(true, $previousHash !== $contentHash, $marker['version'], []);
     }
@@ -246,14 +272,109 @@ final class ArtefactSync
     }
 
     /**
-     * @return list<string>
+     * The set this pull follows: the marker's ``served`` member when it is
+     * usable, minus any path the host application routes itself, else the
+     * compiled tables.
+     *
+     * @param array<string, mixed>|null $marker
      */
-    private function requiredPaths(): array
+    private function servedSet(?array $marker): ServedSet
     {
-        return array_values(array_filter(
-            ContentTypes::paths(),
-            static fn (string $path): bool => ContentTypes::VERSION_MARKER !== $path,
-        ));
+        $served = null === $marker ? null : ServedSet::fromMarker($marker['served'] ?? null);
+        if (null === $served) {
+            return ServedSet::compiled();
+        }
+
+        // A compiled path is served whatever the app routes, as it always has
+        // been (Router pre-empts a catch-all on purpose). A path only the
+        // marker names must not shadow a page of the site.
+        $compiled = ServedSet::compiled();
+        $known = $compiled->files() + $compiled->aliases();
+
+        return $served->filter(fn (string $path): bool => isset($known[$path]) || !$this->hostRoutes($path));
+    }
+
+    /**
+     * Whether the host application has a route at this path.
+     */
+    private function hostRoutes(string $path): bool
+    {
+        if (null === $this->routes) {
+            return false;
+        }
+        try {
+            $this->routes->match('/'.$path);
+        } catch (ResourceNotFoundException|NoConfigurationException) {
+            return false;
+        } catch (MethodNotAllowedException) {
+            return true;
+        } catch (\Throwable) {
+            // Cannot tell: refuse rather than risk shadowing a page.
+            return true;
+        }
+
+        return true;
+    }
+
+    /**
+     * The files the previous pull cached that ``$served`` does not list,
+     * re-fetched, and the set extended with them.
+     *
+     * Absence from the set is never a removal on its own: a publish can leave
+     * a file out while the origin still serves it. Only a 404 drops one. Any
+     * other failure keeps the cached copy, as stale-serve does for the whole
+     * bundle.
+     *
+     * @return array{array<string, string>, ServedSet}
+     */
+    private function keepUnlisted(string $baseUrl, ServedSet $served): array
+    {
+        $previous = $this->cache->served();
+        $listed = $served->files();
+        $kept = [];
+        $types = [];
+        foreach ($previous->files() as $path => $type) {
+            if (isset($listed[$path]) || !ServedSet::isServablePath($path)) {
+                continue;
+            }
+            $cached = $this->cache->get($path);
+            if (null === $cached) {
+                continue;
+            }
+            $result = $this->client->fetch($baseUrl.'/'.$path);
+            if (404 === $result->status()) {
+                continue;
+            }
+            $fresh = $result->isOk() && \strlen($result->body()) <= FetcherInterface::MAX_BODY_BYTES
+                && null === self::unpublishableJson($type, $result->body());
+            $kept[$path] = $fresh ? $result->body() : $cached;
+            $types[$path] = $type;
+        }
+
+        return [$kept, [] === $kept ? $served : $served->withKept($types, $previous->aliases())];
+    }
+
+    /**
+     * Say why the breadcrumb is off, once per successful pull, when this
+     * install is configured for one and no presence origin can be determined
+     * from what was just cached. Without it the profile silently degrades to
+     * {@see \Globetrotters\AiPresenceBundle\Settings\Profile::FullApex}.
+     */
+    private function reportBreadcrumbOrigin(string $marker, ?string $aiJson): void
+    {
+        if (null === $this->logger || !($this->breadcrumb?->isBreadcrumb() ?? false)
+            || '' !== Breadcrumb::origin($marker, $aiJson)) {
+            return;
+        }
+
+        $decoded = json_decode($marker, true);
+        $stated = \is_array($decoded) && \array_key_exists('presenceOrigin', $decoded);
+        $this->logger->warning('Globetrotters AI presence: the subdomain breadcrumb is off, no presence origin could be determined ({marker}; {aiJson}).', [
+            'marker' => $stated ? 'the origin marker\'s presenceOrigin is malformed' : 'the origin marker carries no presenceOrigin',
+            'aiJson' => null === $aiJson
+                ? 'ai.json is not cached'
+                : 'ai.json names no absolute llms.txt or schema.json URL in metadata.relatedFiles',
+        ]);
     }
 
     /**
@@ -269,12 +390,11 @@ final class ArtefactSync
      *
      * @return array{body: string, version: string, indexnow_key: string}
      */
-    private function resolveVersionMarker(string $baseUrl, string $contentHash): array
+    private function resolveVersionMarker(FetchResult $result, string $contentHash): array
     {
         // Prefer the marker Globetrotters serves verbatim; an unreachable,
         // oversize (transport-truncated), non-JSON or version-less marker
         // yields null and we synthesize instead.
-        $result = $this->client->fetch($baseUrl.'/'.ContentTypes::VERSION_MARKER);
         $decoded = $this->decodeMarker($result);
         if (null !== $decoded) {
             return [
@@ -350,9 +470,8 @@ final class ArtefactSync
      * publications the day a field moved. Text artefacts (``llms.txt``) are
      * Markdown with no grammar to hold them to, and pass through untouched.
      */
-    private static function unpublishableJson(string $path, string $body): ?string
+    private static function unpublishableJson(string $type, string $body): ?string
     {
-        $type = (string) ContentTypes::forPath($path);
         $isJsonLd = str_starts_with($type, 'application/ld+json');
         if (!$isJsonLd && !str_starts_with($type, 'application/json')) {
             return null;

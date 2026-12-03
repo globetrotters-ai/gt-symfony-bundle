@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Globetrotters\AiPresenceBundle\Cache;
 
+use Globetrotters\AiPresenceBundle\Serving\ServedSet;
 use Globetrotters\AiPresenceBundle\Settings\Options;
 use Psr\Cache\CacheItemPoolInterface;
 use Symfony\Contracts\Service\ResetInterface;
@@ -47,6 +48,8 @@ final class ArtefactCache implements ResetInterface
 
     /** Whether the memoized manifest was read from the legacy pool. */
     private bool $fromLegacy = false;
+
+    private ?ServedSet $served = null;
 
     /**
      * @param string $source this install's configured website_url: the only
@@ -118,6 +121,16 @@ final class ArtefactCache implements ResetInterface
         return $files;
     }
 
+    /**
+     * The served set the cached bundle was pulled against: the one the refresh
+     * stored with it, or the compiled tables for a bundle stored without one
+     * (before 0.14.0) and for no bundle at all.
+     */
+    public function served(): ServedSet
+    {
+        return $this->served ??= ServedSet::fromMarker($this->manifest()['served'] ?? null) ?? ServedSet::compiled();
+    }
+
     public function version(): string
     {
         return (string) ($this->manifest()['version'] ?? '');
@@ -172,8 +185,9 @@ final class ArtefactCache implements ResetInterface
      * when any cache write reports failure.
      *
      * @param array<string, string> $files
+     * @param ServedSet|null        $served the set the files were pulled against; null stores none, which reads as the compiled tables
      */
-    public function store(array $files, string $version, int $storedAt): bool
+    public function store(array $files, string $version, int $storedAt, ?ServedSet $served = null): bool
     {
         // A legacy manifest names items in the legacy pool, which this one
         // neither holds nor cleans up.
@@ -211,6 +225,9 @@ final class ArtefactCache implements ResetInterface
             'stored_at' => $storedAt,
             'source' => $this->source,
         ];
+        if (null !== $served) {
+            $manifest['served'] = $served->toArray();
+        }
         $item = $this->pool->getItem(self::ITEM);
         $item->set($manifest);
         if (!$this->pool->save($item)) {
@@ -222,6 +239,7 @@ final class ArtefactCache implements ResetInterface
         $this->manifest = $manifest;
         $this->fromLegacy = false;
         $this->fileMemo = $this->isServable($manifest) ? $files : [];
+        $this->served = null;
 
         // Items older than the retained previous generation are no longer
         // reachable. Cleanup is best-effort and cannot undo a published bundle.
@@ -274,6 +292,7 @@ final class ArtefactCache implements ResetInterface
         $this->manifest = null;
         $this->fileMemo = [];
         $this->fromLegacy = false;
+        $this->served = null;
     }
 
     /**

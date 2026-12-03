@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The origin marker can say what to serve.** The origin version marker
+  (`/.well-known/globetrotters-apex-version.json`) may now carry `served`
+  (schema version 1): the files and their Content-Types, the aliases, the
+  homepage `Link` relations and the API catalog relations. When it does, the
+  bundle pulls and serves exactly those files, in that order, so a discovery
+  file Globetrotters adds needs no bundle release. A path must be one or more
+  `[A-Za-z0-9._-]` segments, and one the bundle or a Symfony application
+  answers itself (robots.txt, the generated sitemap and API catalog, `_profiler`,
+  a route of the application) is refused. A file cached by an earlier pull that
+  the set leaves out keeps serving until the origin answers 404 for it. A
+  marker without `served`, with an unknown schema version or with a malformed
+  member keeps the compiled tables, exactly as before.
+- **The origin marker can name the breadcrumb's host.** Its `presenceOrigin`
+  (`scheme://host[:port]`, lower case) is used for the subdomain breadcrumb
+  when present; without it the host is derived from `ai.json` as before.
+- **A breadcrumb that turns itself off says why.** Under the
+  `subdomain_breadcrumb` profile, a refresh after which no presence origin can
+  be determined logs one warning with the reason.
+
 ### Changed
 
 - **The breadcrumb's Globetrotters host must be unambiguous.** It was read

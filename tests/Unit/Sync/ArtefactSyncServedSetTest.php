@@ -1,0 +1,362 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Globetrotters\AiPresenceBundle\Tests\Unit\Sync;
+
+use Globetrotters\AiPresenceBundle\Cache\ArtefactCache;
+use Globetrotters\AiPresenceBundle\Client\FetchResult;
+use Globetrotters\AiPresenceBundle\Serving\ApiCatalog;
+use Globetrotters\AiPresenceBundle\Serving\ContentTypes;
+use Globetrotters\AiPresenceBundle\Serving\LinkHeader;
+use Globetrotters\AiPresenceBundle\Serving\Router;
+use Globetrotters\AiPresenceBundle\Serving\ServedSet;
+use Globetrotters\AiPresenceBundle\Serving\Sitemap;
+use Globetrotters\AiPresenceBundle\Settings\BreadcrumbOptions;
+use Globetrotters\AiPresenceBundle\Settings\Options;
+use Globetrotters\AiPresenceBundle\Sync\ArtefactSync;
+use Globetrotters\AiPresenceBundle\Tests\Support\FakeFetcher;
+use PHPUnit\Framework\TestCase;
+use Psr\Log\AbstractLogger;
+use Symfony\Component\Cache\Adapter\ArrayAdapter;
+use Symfony\Component\Clock\MockClock;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpKernel\Event\RequestEvent;
+use Symfony\Component\HttpKernel\HttpKernelInterface;
+use Symfony\Component\Routing\Matcher\UrlMatcher;
+use Symfony\Component\Routing\RequestContext;
+use Symfony\Component\Routing\Route;
+use Symfony\Component\Routing\RouteCollection;
+
+/**
+ * The origin marker's ``presenceOrigin`` and ``served`` members, read by the
+ * refresh: the served set decides what is pulled and served, the compiled
+ * tables stay the floor, and a file the set leaves out is dropped only on a
+ * 404.
+ */
+final class ArtefactSyncServedSetTest extends TestCase
+{
+    private const BASE_URL = 'https://acme.globetrotters.ai';
+
+    private const BODIES = [
+        'llms.txt' => 'hello',
+        'ai.json' => '{"a":1}',
+        'schema.json' => '{"@context":"https://schema.org"}',
+        '.well-known/mcp.json' => '{"m":1}',
+        '.well-known/agent-card.json' => '{"c":2}',
+        '.well-known/ai-catalog.json' => '{"specVersion":"1.0"}',
+        '.well-known/agent-skills/index.json' => '{"skills":[]}',
+        'agent.json' => '{"name":"Acme"}',
+        'AGENTS.md' => "# Acme\n",
+    ];
+
+    private ArrayAdapter $pool;
+    private Options $options;
+    private ArtefactCache $cache;
+    private FakeFetcher $fetcher;
+    private MockClock $clock;
+    private RecordingLogger $logger;
+
+    protected function setUp(): void
+    {
+        $this->pool = new ArrayAdapter();
+        $this->options = new Options($this->pool, self::BASE_URL, 'daily', '/');
+        $this->cache = new ArtefactCache($this->pool, self::BASE_URL);
+        $this->fetcher = new FakeFetcher();
+        $this->clock = new MockClock('2026-12-03 10:00:00', 'UTC');
+        $this->logger = new RecordingLogger();
+    }
+
+    private function sync(string $profile = 'full_apex', ?UrlMatcher $routes = null): ArtefactSync
+    {
+        return new ArtefactSync(
+            $this->fetcher,
+            $this->cache,
+            $this->options,
+            $this->clock,
+            logger: $this->logger,
+            breadcrumb: new BreadcrumbOptions($profile, ''),
+            routes: $routes,
+        );
+    }
+
+    private function serveBodies(): void
+    {
+        foreach (self::BODIES as $path => $body) {
+            $this->fetcher->on('/'.$path, FetchResult::http(200, $body));
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $fields
+     */
+    private function serveMarker(array $fields): void
+    {
+        $this->fetcher->on('/'.ContentTypes::VERSION_MARKER, FetchResult::http(200, (string) json_encode(
+            ['generator' => 'globetrotters-apex-origin', 'version' => '2026-12-03-090000'] + $fields,
+        )));
+    }
+
+    /**
+     * The compiled set, re-spelled as the marker's member, with ``$files``
+     * replacing its files.
+     *
+     * @param array<string, string>|null $files
+     *
+     * @return array<string, mixed>
+     */
+    private static function served(?array $files = null): array
+    {
+        $served = ServedSet::compiled()->toArray();
+        if (null !== $files) {
+            $served['files'] = $files;
+            $served['aliases'] = array_filter($served['aliases'], static fn (string $target): bool => isset($files[$target]));
+        }
+
+        return $served;
+    }
+
+    private function serve(string $path): ?string
+    {
+        $router = new Router($this->cache, $this->options, new Sitemap($this->options, $this->cache), new ApiCatalog($this->cache));
+        $event = new RequestEvent(
+            $this->createStub(HttpKernelInterface::class),
+            Request::create('https://acme.example'.$path),
+            HttpKernelInterface::MAIN_REQUEST,
+        );
+        $router->onKernelRequest($event);
+        $response = $event->getResponse();
+
+        return null === $response ? null : $response->headers->get('Content-Type').' '.$response->getContent();
+    }
+
+    /**
+     * @return list<string> the requested paths, without the origin
+     */
+    private function requested(): array
+    {
+        return array_map(static fn (string $url): string => substr($url, \strlen(self::BASE_URL) + 1), $this->fetcher->requested);
+    }
+
+    public function testAMarkerWithoutServedPullsExactlyTheCompiledSet(): void
+    {
+        $this->serveBodies();
+        $this->serveMarker([]);
+
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        self::assertSame(array_merge([ContentTypes::VERSION_MARKER], ServedSet::compiled()->paths()), $this->requested());
+        self::assertEquals(ServedSet::compiled(), $this->cache->served());
+        self::assertSame('text/markdown; charset=utf-8 '.self::BODIES['AGENTS.md'], $this->serve('/agents.md'));
+    }
+
+    public function testAMarkerWithServedPullsAndServesItsFiles(): void
+    {
+        $this->serveBodies();
+        $this->fetcher->on('/feeds/events.json', FetchResult::http(200, '{"events":[]}'));
+        $files = [
+            'llms.txt' => 'text/plain; charset=utf-8',
+            'ai.json' => 'application/json; charset=utf-8',
+            'feeds/events.json' => 'application/vnd.acme+json',
+        ];
+        $served = self::served($files);
+        $served['linkRels'][] = ['path' => 'feeds/events.json', 'rel' => 'events'];
+        $served['catalogRels'][] = ['path' => 'feeds/events.json', 'rel' => 'service-desc', 'type' => 'application/json'];
+        $this->serveMarker(['presenceOrigin' => 'https://ai.acme.example', 'served' => $served]);
+
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        // The marker first, then its files in order, and nothing else: no
+        // compiled path the set leaves out was ever cached, so none is kept.
+        self::assertSame([ContentTypes::VERSION_MARKER, 'llms.txt', 'ai.json', 'feeds/events.json'], $this->requested());
+        self::assertSame(array_keys($files), $this->cache->served()->paths());
+        self::assertSame('application/vnd.acme+json {"events":[]}', $this->serve('/feeds/events.json'));
+        self::assertNull($this->serve('/schema.json'), 'a file outside the set is not answered');
+
+        $value = (new LinkHeader($this->cache, $this->options))->value();
+        self::assertSame('</.well-known/api-catalog>; rel="api-catalog", </llms.txt>; rel="service-doc", </feeds/events.json>; rel="events"', $value);
+        self::assertStringContainsString('https://acme.example/feeds/events.json', (new ApiCatalog($this->cache))->render('https://acme.example'));
+        self::assertStringContainsString('<loc>https://acme.example/feeds/events.json</loc>', (new Sitemap($this->options, $this->cache))->render('https://acme.example'));
+    }
+
+    public function testAMalformedServedKeepsTheCompiledTables(): void
+    {
+        $this->serveBodies();
+        $this->serveMarker(['served' => ['schemaVersion' => 1, 'files' => ['llms.txt' => 'text/plain'], 'aliases' => [], 'linkRels' => 'nope', 'catalogRels' => []]]);
+
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        self::assertSame(array_merge([ContentTypes::VERSION_MARKER], ServedSet::compiled()->paths()), $this->requested());
+        self::assertEquals(ServedSet::compiled(), $this->cache->served());
+    }
+
+    public function testAnUnknownSchemaVersionKeepsTheCompiledTables(): void
+    {
+        $this->serveBodies();
+        $this->serveMarker(['served' => ['schemaVersion' => 2] + self::served(['llms.txt' => 'text/plain'])]);
+
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        self::assertEquals(ServedSet::compiled(), $this->cache->served());
+    }
+
+    public function testARejectedPathIsNeitherPulledNorServed(): void
+    {
+        $this->serveBodies();
+        $this->fetcher->on('/feeds/events.json', FetchResult::http(200, '{"events":[]}'));
+        $this->serveMarker(['served' => self::served([
+            'llms.txt' => 'text/plain; charset=utf-8',
+            '../secrets.txt' => 'text/plain',
+            '_profiler/latest' => 'text/html',
+            'feeds/events.json' => 'application/json',
+        ])]);
+
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        self::assertSame([ContentTypes::VERSION_MARKER, 'llms.txt', 'feeds/events.json'], $this->requested());
+        self::assertNull($this->serve('/_profiler/latest'));
+    }
+
+    public function testAPathTheHostAppRoutesIsRefusedUnlessItIsCompiled(): void
+    {
+        $routes = new RouteCollection();
+        $routes->add('about', new Route('/about'));
+        $routes->add('catch_all', new Route('/{slug}', requirements: ['slug' => 'llms\.txt']));
+        $this->serveBodies();
+        $this->fetcher->on('/about', FetchResult::http(200, 'about us'));
+        $this->serveMarker(['served' => self::served([
+            'llms.txt' => 'text/plain; charset=utf-8',
+            'about' => 'text/plain',
+        ])]);
+
+        self::assertTrue($this->sync('full_apex', new UrlMatcher($routes, new RequestContext()))->run()->isSuccess());
+
+        // /about is a page of the site; /llms.txt is the bundle's whatever a
+        // catch-all claims, as it always has been.
+        self::assertSame([ContentTypes::VERSION_MARKER, 'llms.txt'], $this->requested());
+        self::assertSame(['llms.txt'], $this->cache->served()->paths());
+    }
+
+    public function testAFileTheSetLeavesOutKeepsServingUntilTheOriginAnswers404(): void
+    {
+        // A first pull under the compiled tables caches AGENTS.md.
+        $this->serveBodies();
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        $files = ServedSet::compiled()->files();
+        unset($files['AGENTS.md']);
+        $this->serveMarker(['served' => self::served($files)]);
+
+        // Left out, still on the origin: refreshed, kept, alias and all.
+        $this->fetcher->on('/AGENTS.md', FetchResult::http(200, "# Acme v2\n"));
+        self::assertTrue($this->sync()->run()->isSuccess());
+        self::assertSame('text/markdown; charset=utf-8 '."# Acme v2\n", $this->serve('/AGENTS.md'));
+        self::assertSame('text/markdown; charset=utf-8 '."# Acme v2\n", $this->serve('/agents.md'));
+        self::assertSame('AGENTS.md', array_key_last($this->cache->served()->files()));
+
+        // A failure other than 404 is not a removal: the cached copy stays.
+        $this->fetcher->on('/AGENTS.md', FetchResult::http(503, ''));
+        self::assertTrue($this->sync()->run()->isSuccess());
+        self::assertSame('text/markdown; charset=utf-8 '."# Acme v2\n", $this->serve('/AGENTS.md'));
+
+        // Neither is a transport error.
+        $this->fetcher->on('/AGENTS.md', FetchResult::error('Connection reset'));
+        self::assertTrue($this->sync()->run()->isSuccess());
+        self::assertNotNull($this->cache->get('AGENTS.md'));
+
+        // A 404 is.
+        $this->fetcher->on('/AGENTS.md', FetchResult::http(404, ''));
+        self::assertTrue($this->sync()->run()->isSuccess());
+        self::assertNull($this->cache->get('AGENTS.md'));
+        self::assertNull($this->serve('/AGENTS.md'));
+        self::assertNull($this->serve('/agents.md'));
+        self::assertArrayNotHasKey('AGENTS.md', $this->cache->served()->files());
+    }
+
+    public function testAKeptFileFromAnEarlierServedSetSurvivesAMarkerWithoutOne(): void
+    {
+        $this->serveBodies();
+        $this->fetcher->on('/feeds/events.json', FetchResult::http(200, '{"events":[]}'));
+        $this->serveMarker(['served' => self::served(ServedSet::compiled()->files() + ['feeds/events.json' => 'application/json'])]);
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        // The backend rolls back to a marker without served.
+        $this->serveMarker([]);
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        self::assertSame('application/json {"events":[]}', $this->serve('/feeds/events.json'));
+    }
+
+    public function testAFailedRequiredFileStillKeepsTheWholeLastGoodGeneration(): void
+    {
+        $this->serveBodies();
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        $this->serveMarker(['served' => self::served(['llms.txt' => 'text/plain; charset=utf-8'])]);
+        $this->fetcher->on('/llms.txt', FetchResult::http(500, ''));
+
+        self::assertFalse($this->sync()->run()->isSuccess());
+        foreach (self::BODIES as $path => $body) {
+            self::assertSame($body, $this->cache->get($path));
+        }
+        self::assertEquals(ServedSet::compiled(), $this->cache->served());
+    }
+
+    public function testTheBreadcrumbTurningOffIsLoggedWithItsReason(): void
+    {
+        $this->serveBodies();
+        $this->serveMarker([]);
+
+        self::assertTrue($this->sync('subdomain_breadcrumb')->run()->isSuccess());
+
+        self::assertCount(1, $this->logger->records);
+        [$level, $message] = $this->logger->records[0];
+        self::assertSame('warning', $level);
+        self::assertStringContainsString('subdomain breadcrumb is off', $message);
+        self::assertStringContainsString('the origin marker carries no presenceOrigin', $message);
+        self::assertStringContainsString('ai.json names no absolute llms.txt or schema.json URL', $message);
+    }
+
+    public function testAMalformedPresenceOriginIsNamedInTheLog(): void
+    {
+        $this->serveBodies();
+        $this->serveMarker(['presenceOrigin' => 'javascript:alert(1)']);
+
+        $this->sync('subdomain_breadcrumb')->run();
+
+        self::assertStringContainsString('presenceOrigin is malformed', $this->logger->records[0][1] ?? '');
+    }
+
+    public function testNothingIsLoggedWhenAnOriginIsKnownOrNoBreadcrumbIsConfigured(): void
+    {
+        $this->serveBodies();
+        $this->serveMarker(['presenceOrigin' => 'https://ai.acme.example']);
+        $this->sync('subdomain_breadcrumb')->run();
+
+        $this->serveMarker([]);
+        $this->sync('full_apex')->run();
+
+        self::assertSame([], $this->logger->records);
+    }
+}
+
+/**
+ * @internal
+ */
+final class RecordingLogger extends AbstractLogger
+{
+    /** @var list<array{string, string}> */
+    public array $records = [];
+
+    /**
+     * @param array<string, mixed> $context
+     */
+    public function log($level, string|\Stringable $message, array $context = []): void
+    {
+        $replace = [];
+        foreach ($context as $key => $value) {
+            $replace['{'.$key.'}'] = \is_scalar($value) ? (string) $value : '';
+        }
+        $this->records[] = [(string) $level, strtr((string) $message, $replace)];
+    }
+}

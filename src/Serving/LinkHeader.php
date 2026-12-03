@@ -33,7 +33,8 @@ final class LinkHeader implements EventSubscriberInterface
     /**
      * Apex path → relation, in served order: registered relations first (what
      * validators read), ours after. Mirrors the backend's apex homepage link
-     * relations and gt-wordpress-plugin.
+     * relations and gt-wordpress-plugin. The floor since 0.14.0: the origin
+     * marker's ``served.linkRels`` replaces it when present.
      *
      * @var array<string, string>
      */
@@ -91,18 +92,18 @@ final class LinkHeader implements EventSubscriberInterface
     public function value(): string
     {
         // Each cached target is read once: the catalog is served exactly when
-        // one of its targets is, and every one of them is also named here.
+        // one of its targets is.
+        $served = $this->cache->served();
         $cached = [];
-        foreach (array_keys(self::RELS + ApiCatalog::RELS) as $path) {
-            if (ApiCatalog::PATH !== $path) {
-                $cached[$path] = null !== $this->cache->get($path);
-            }
+        $catalog = false;
+        foreach ($served->catalogRels() as [$path]) {
+            $catalog = ($cached[$path] ??= null !== $this->cache->get($path)) || $catalog;
         }
-        $cached[ApiCatalog::PATH] = [] !== array_filter(array_intersect_key($cached, ApiCatalog::RELS));
 
         $parts = [];
-        foreach (self::RELS as $path => $rel) {
-            if ($cached[$path]) {
+        foreach ($served->linkRels() as [$path, $rel]) {
+            $isServed = ApiCatalog::PATH === $path ? $catalog : ($cached[$path] ??= null !== $this->cache->get($path));
+            if ($isServed) {
                 $parts[] = \sprintf('</%s>; rel="%s"', $path, $rel);
             }
         }

@@ -1,0 +1,209 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Globetrotters\AiPresenceBundle\Tests\Unit\Serving;
+
+use Globetrotters\AiPresenceBundle\Serving\ApiCatalog;
+use Globetrotters\AiPresenceBundle\Serving\ContentTypes;
+use Globetrotters\AiPresenceBundle\Serving\LinkHeader;
+use Globetrotters\AiPresenceBundle\Serving\ServedSet;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+
+final class ServedSetTest extends TestCase
+{
+    /**
+     * The origin marker's ``served`` member, as the contract documents it.
+     *
+     * @return array<string, mixed>
+     */
+    public static function served(): array
+    {
+        return [
+            'schemaVersion' => 1,
+            'files' => [
+                'llms.txt' => 'text/plain; charset=utf-8',
+                'ai.json' => 'application/json; charset=utf-8',
+                'AGENTS.md' => 'text/markdown; charset=utf-8',
+                '.well-known/agent-skills/index.json' => 'application/json; charset=utf-8',
+                'feeds/events.json' => 'application/json; charset=utf-8',
+            ],
+            'aliases' => [
+                'agents.md' => 'AGENTS.md',
+                '.well-known/agent-skills' => '.well-known/agent-skills/index.json',
+                '.well-known/agent-skills/' => '.well-known/agent-skills/index.json',
+            ],
+            'linkRels' => [
+                ['path' => '.well-known/api-catalog', 'rel' => 'api-catalog'],
+                ['path' => 'llms.txt', 'rel' => 'service-doc'],
+            ],
+            'catalogRels' => [
+                ['path' => 'llms.txt', 'rel' => 'service-doc', 'type' => 'text/plain'],
+                ['path' => 'feeds/events.json', 'rel' => 'service-desc', 'type' => 'application/json'],
+            ],
+        ];
+    }
+
+    public function testAWellFormedMemberIsReadInOrder(): void
+    {
+        $set = ServedSet::fromMarker(self::served());
+
+        self::assertNotNull($set);
+        self::assertSame(self::served()['files'], $set->files());
+        self::assertSame(self::served()['aliases'], $set->aliases());
+        self::assertSame([['.well-known/api-catalog', 'api-catalog'], ['llms.txt', 'service-doc']], $set->linkRels());
+        self::assertSame([
+            ['llms.txt', 'service-doc', 'text/plain'],
+            ['feeds/events.json', 'service-desc', 'application/json'],
+        ], $set->catalogRels());
+        self::assertSame('AGENTS.md', $set->resolve('agents.md'));
+        self::assertSame('application/json; charset=utf-8', $set->contentType('feeds/events.json'));
+        self::assertSame(ContentTypes::forPath(ContentTypes::VERSION_MARKER), $set->contentType(ContentTypes::VERSION_MARKER));
+        self::assertNull($set->contentType('schema.json'));
+    }
+
+    public function testItRoundTripsThroughTheManifestShape(): void
+    {
+        $set = ServedSet::fromMarker(self::served());
+        self::assertNotNull($set);
+
+        self::assertEquals($set, ServedSet::fromMarker($set->toArray()));
+    }
+
+    public function testTheCompiledFloorIsTheShippedTables(): void
+    {
+        $compiled = ServedSet::compiled();
+
+        $expected = array_values(array_filter(ContentTypes::paths(), static fn (string $p): bool => ContentTypes::VERSION_MARKER !== $p));
+        self::assertSame($expected, $compiled->paths());
+        self::assertSame(ContentTypes::aliases(), $compiled->aliases());
+        self::assertSame(array_keys(LinkHeader::RELS), array_column($compiled->linkRels(), 0));
+        self::assertSame(array_keys(ApiCatalog::RELS), array_column($compiled->catalogRels(), 0));
+        self::assertEquals($compiled, ServedSet::fromMarker($compiled->toArray()));
+    }
+
+    /**
+     * @return iterable<string, array{mixed}>
+     */
+    public static function unusableMembers(): iterable
+    {
+        $served = self::served();
+
+        yield 'absent' => [null];
+        yield 'not an object' => ['served'];
+        yield 'unknown schema version' => [['schemaVersion' => 2] + $served];
+        yield 'schema version as a string' => [['schemaVersion' => '1'] + $served];
+        yield 'files missing' => [array_diff_key($served, ['files' => true])];
+        yield 'files a list' => [['files' => ['llms.txt']] + $served];
+        yield 'aliases not an object' => [['aliases' => 'agents.md'] + $served];
+        yield 'linkRels an object' => [['linkRels' => ['llms.txt' => 'service-doc']] + $served];
+        yield 'linkRels entry without rel' => [['linkRels' => [['path' => 'llms.txt']]] + $served];
+        yield 'catalogRels entry without type' => [['catalogRels' => [['path' => 'llms.txt', 'rel' => 'service-doc']]] + $served];
+        yield 'catalogRels entry with a numeric type' => [['catalogRels' => [['path' => 'llms.txt', 'rel' => 'service-doc', 'type' => 1]]] + $served];
+        yield 'no file left once bad entries are dropped' => [['files' => ['../etc/passwd' => 'text/plain']] + $served];
+    }
+
+    #[DataProvider('unusableMembers')]
+    public function testAnUnusableMemberIsIgnoredWhole(mixed $served): void
+    {
+        self::assertNull(ServedSet::fromMarker($served));
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function rejectedPaths(): iterable
+    {
+        yield 'leading slash' => ['/llms.txt'];
+        yield 'parent segment' => ['../llms.txt'];
+        yield 'dot segment' => ['a/./llms.txt'];
+        yield 'empty segment' => ['a//llms.txt'];
+        yield 'trailing slash on a file' => ['docs/'];
+        yield 'query string' => ['llms.txt?x=1'];
+        yield 'percent encoding' => ['llms%2Etxt'];
+        yield 'space' => ['my file.txt'];
+        yield 'trailing newline' => ["llms.txt\n"];
+        yield 'the version marker' => [ContentTypes::VERSION_MARKER];
+        yield 'the generated API catalog' => [ApiCatalog::PATH];
+        yield 'the generated sitemap' => ['ai-sitemap.xml'];
+        yield 'robots.txt' => ['robots.txt'];
+        yield 'the page-view endpoint' => ['.well-known/globetrotters/pv'];
+        yield 'the Symfony profiler' => ['_profiler/latest'];
+        yield 'the web debug toolbar' => ['_wdt/abc'];
+    }
+
+    #[DataProvider('rejectedPaths')]
+    public function testARejectedPathIsDroppedAndTheRestKept(string $path): void
+    {
+        $served = self::served();
+        $served['files'][$path] = 'text/plain';
+
+        $set = ServedSet::fromMarker($served);
+
+        self::assertNotNull($set);
+        self::assertSame(self::served()['files'], $set->files());
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function rejectedContentTypes(): iterable
+    {
+        yield 'no subtype' => ['text'];
+        yield 'empty' => [''];
+        yield 'header injection' => ["text/plain\r\nSet-Cookie: a=b"];
+        yield 'parameter without value' => ['text/plain; charset'];
+        yield 'two slashes' => ['text/plain/x'];
+        yield 'trailing newline' => ["text/plain\n"];
+    }
+
+    #[DataProvider('rejectedContentTypes')]
+    public function testAMalformedContentTypeDropsItsFile(string $type): void
+    {
+        $served = self::served();
+        $served['files']['extra.txt'] = $type;
+
+        self::assertSame(self::served()['files'], ServedSet::fromMarker($served)?->files());
+    }
+
+    public function testParametersAndQuotedValuesAreAccepted(): void
+    {
+        self::assertTrue(ServedSet::isContentType('application/json'));
+        self::assertTrue(ServedSet::isContentType('text/plain; charset=utf-8'));
+        self::assertTrue(ServedSet::isContentType('text/plain;charset="utf-8"; format=flowed'));
+    }
+
+    public function testAnAliasIsKeptOnlyForAServedTarget(): void
+    {
+        $served = self::served();
+        $served['aliases']['schema.jsonld'] = 'schema.json';
+        $served['aliases']['../x'] = 'llms.txt';
+        $served['aliases']['llms//'] = 'llms.txt';
+
+        self::assertSame(self::served()['aliases'], ServedSet::fromMarker($served)?->aliases());
+    }
+
+    public function testFilterDropsAPathAndTheAliasesNamingIt(): void
+    {
+        $set = ServedSet::fromMarker(self::served())?->filter(static fn (string $path): bool => 'AGENTS.md' !== $path);
+
+        self::assertNotNull($set);
+        self::assertArrayNotHasKey('AGENTS.md', $set->files());
+        self::assertArrayNotHasKey('agents.md', $set->aliases());
+        self::assertArrayHasKey('.well-known/agent-skills', $set->aliases());
+    }
+
+    public function testWithKeptAppendsAfterTheListedFiles(): void
+    {
+        $set = ServedSet::fromMarker(self::served())?->withKept(
+            ['schema.json' => 'application/ld+json; charset=utf-8'],
+            ['schema.jsonld' => 'schema.json', 'unrelated' => 'agent.json'],
+        );
+
+        self::assertNotNull($set);
+        self::assertSame('schema.json', array_key_last($set->files()));
+        self::assertSame('schema.json', $set->resolve('schema.jsonld'));
+        self::assertSame('unrelated', $set->resolve('unrelated'));
+    }
+}

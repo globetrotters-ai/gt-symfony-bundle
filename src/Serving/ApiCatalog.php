@@ -38,7 +38,8 @@ final class ApiCatalog
 
     /**
      * Apex path → [relation, target media type], in served order. Mirrors the
-     * edge proxy's catalog.
+     * edge proxy's catalog. The floor since 0.14.0: the origin marker's
+     * ``served.catalogRels`` replaces it when present.
      *
      * The catalog is answered exactly when one of these is cached.
      * {@see LinkHeader} and {@see Sitemap} apply that rule to the cache reads
@@ -68,7 +69,7 @@ final class ApiCatalog
     {
         $origin = rtrim($origin, '/');
         $entry = [];
-        foreach (self::RELS as $path => [$rel, $type]) {
+        foreach ($this->cache->served()->catalogRels() as [$path, $rel, $type]) {
             if (null !== $this->cache->get($path)) {
                 $entry[$rel][] = ['href' => $origin.'/'.$path, 'type' => $type];
             }
