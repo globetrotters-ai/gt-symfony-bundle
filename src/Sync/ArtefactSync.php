@@ -39,6 +39,14 @@ final class ArtefactSync
      */
     private const DUE_SLACK_SECONDS = 900;
 
+    /**
+     * Paths this run left out because the host application routes them,
+     * reported once the pull succeeds.
+     *
+     * @var list<string>
+     */
+    private array $routed = [];
+
     public function __construct(
         private readonly FetcherInterface $client,
         private readonly ArtefactCache $cache,
@@ -67,6 +75,8 @@ final class ArtefactSync
         if (!self::isFetchable($baseUrl)) {
             return $this->fail([\sprintf('website_url must be an https:// URL, got "%s"; nothing was fetched and the last good bundle keeps serving.', $baseUrl)]);
         }
+
+        $this->routed = [];
 
         // First, since its served set decides what else to pull.
         $markerResult = $this->client->fetch($baseUrl.'/'.ContentTypes::VERSION_MARKER);
@@ -181,6 +191,7 @@ final class ArtefactSync
         $this->options->updateState($state);
         $this->failure?->clear();
         $this->reportBreadcrumbOrigin($marker['body'], $files['ai.json'] ?? null);
+        $this->reportRouted();
 
         return new SyncResult(true, $previousHash !== $contentHash, $marker['version'], []);
     }
@@ -269,25 +280,61 @@ final class ArtefactSync
     }
 
     /**
-     * The set this pull follows: the marker's ``served`` member when it is
-     * usable, minus any path the host application routes itself, else the
-     * compiled tables.
+     * The set this pull follows, minus any path the host application routes
+     * itself.
+     *
+     * A readable marker decides: its ``served`` member when usable, the
+     * compiled tables when it has none (an older origin, or a rollback). A
+     * marker that cannot be read (unreachable, 5xx, oversize, not JSON) says
+     * nothing either way, so the pull follows the set it followed last time,
+     * which is the compiled tables until a marker has ever carried one.
+     * Falling to the compiled tables there would require files a smaller
+     * published set no longer has, and abort the whole pull.
      *
      * @param array<string, mixed>|null $marker
      */
     private function servedSet(?array $marker): ServedSet
     {
-        $served = null === $marker ? null : ServedSet::fromMarker($marker['served'] ?? null);
-        if (null === $served) {
-            return ServedSet::compiled();
-        }
+        $served = null === $marker
+            ? $this->cache->served()
+            : ServedSet::fromMarker($marker['served'] ?? null) ?? ServedSet::compiled();
 
         // A compiled path is served whatever the app routes, as it always has
         // been (Router pre-empts a catch-all on purpose). A path only the
         // marker names must not shadow a page of the site. Best effort with no
         // request; Router asks again with the real one.
-        return $served->filter(fn (string $path): bool => ServedSet::isCompiledPath($path)
-            || !($this->routes?->claims($path) ?? false));
+        return $served->filter(fn (string $path): bool => !$this->isRouted($path));
+    }
+
+    /**
+     * Whether a path only the marker names is one the host application
+     * routes, noting it for {@see self::reportRouted()}.
+     */
+    private function isRouted(string $path): bool
+    {
+        if (ServedSet::isCompiledPath($path) || !($this->routes?->claims($path) ?? false)) {
+            return false;
+        }
+        $this->routed[] = $path;
+
+        return true;
+    }
+
+    /**
+     * Say which files the marker names that this install does not serve
+     * because the application routes those paths itself. An app with a
+     * catch-all route claims every one, and would otherwise never learn why a
+     * file Globetrotters added is missing from its apex.
+     */
+    private function reportRouted(): void
+    {
+        if ([] === $this->routed) {
+            return;
+        }
+
+        $this->logger?->warning('Globetrotters AI presence: not serving {paths}, which the application routes itself (a catch-all route claims every path).', [
+            'paths' => implode(', ', array_map(static fn (string $path): string => '/'.$path, array_unique($this->routed))),
+        ]);
     }
 
     /**
@@ -313,7 +360,7 @@ final class ArtefactSync
             }
             // A route the app has gained since wins over keep-until-404, as it
             // does over a path the marker lists (see servedSet()).
-            if (!ServedSet::isCompiledPath($path) && ($this->routes?->claims($path) ?? false)) {
+            if ($this->isRouted($path)) {
                 continue;
             }
             $cached = $this->cache->get($path);

@@ -42,6 +42,7 @@ final class BreadcrumbTest extends TestCase
     public function testAPortIsKeptInThePresenceOrigin(): void
     {
         self::assertSame('http://localhost:8080', Breadcrumb::presenceOriginFrom('{"presenceOrigin":"http://localhost:8080"}'));
+        self::assertSame('https://ai-1.acme.example:65535', Breadcrumb::presenceOriginFrom('{"presenceOrigin":"https://ai-1.acme.example:65535"}'));
     }
 
     /**
@@ -58,6 +59,13 @@ final class BreadcrumbTest extends TestCase
         yield 'not http' => ['{"presenceOrigin":"javascript:alert(1)"}'];
         yield 'userinfo' => ['{"presenceOrigin":"https://evil@ai.acme.example"}'];
         yield 'trailing newline' => ['{"presenceOrigin":"https://ai.acme.example\\n"}'];
+        yield 'a lone dot for a host' => ['{"presenceOrigin":"https://."}'];
+        yield 'an empty label' => ['{"presenceOrigin":"https://ai..acme.example"}'];
+        yield 'a trailing dot' => ['{"presenceOrigin":"https://ai.acme.example."}'];
+        yield 'a label starting with a hyphen' => ['{"presenceOrigin":"https://-ai.acme.example"}'];
+        yield 'a label ending with a hyphen' => ['{"presenceOrigin":"https://ai-.acme.example"}'];
+        yield 'port 0' => ['{"presenceOrigin":"https://ai.acme.example:0"}'];
+        yield 'port past 65535' => ['{"presenceOrigin":"https://ai.acme.example:99999"}'];
     }
 
     /**

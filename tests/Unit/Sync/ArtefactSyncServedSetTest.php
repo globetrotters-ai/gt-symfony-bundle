@@ -272,6 +272,11 @@ final class ArtefactSyncServedSetTest extends TestCase
         // catch-all claims, as it always has been.
         self::assertSame([ContentTypes::VERSION_MARKER, 'llms.txt'], $this->requested());
         self::assertSame(['llms.txt'], $this->cache->served()->paths());
+
+        // Said once, naming the path, so a catch-all app learns why.
+        self::assertCount(1, $this->logger->records);
+        self::assertSame('warning', $this->logger->records[0][0]);
+        self::assertStringContainsString('not serving /about, which the application routes itself', $this->logger->records[0][1]);
     }
 
     /**
@@ -398,6 +403,60 @@ final class ArtefactSyncServedSetTest extends TestCase
         $value = (new LinkHeader($this->cache, $this->options))->value();
         self::assertStringNotContainsString('globetrotters-apex-version', $value);
         self::assertStringContainsString('</llms.txt>; rel="service-doc"', $value);
+    }
+
+    /**
+     * An unreadable marker says nothing about the set, so the pull follows the
+     * one it followed last time rather than the compiled tables, which would
+     * require files a smaller published set no longer has.
+     */
+    public function testAnUnreadableMarkerFollowsTheLastStoredSet(): void
+    {
+        $this->serveBodies();
+        $this->serveMarker(['served' => self::served(['llms.txt' => 'text/plain; charset=utf-8', 'ai.json' => 'application/json; charset=utf-8'])]);
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        $this->fetcher->on('/'.ContentTypes::VERSION_MARKER, FetchResult::http(503, ''));
+        $this->fetcher->on('/.well-known/mcp.json', FetchResult::http(404, ''));
+        $this->fetcher->on('/llms.txt', FetchResult::http(200, 'republished'));
+        $this->fetcher->requested = [];
+
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        self::assertSame([ContentTypes::VERSION_MARKER, 'llms.txt', 'ai.json'], $this->requested());
+        self::assertSame('republished', $this->cache->get('llms.txt'));
+        self::assertSame(['llms.txt', 'ai.json'], $this->cache->served()->paths());
+    }
+
+    /**
+     * Without a set ever stored, an unreadable marker means the compiled
+     * tables, exactly as before.
+     */
+    public function testAnUnreadableMarkerWithNoStoredSetFollowsTheCompiledTables(): void
+    {
+        $this->serveBodies();
+        $this->fetcher->on('/'.ContentTypes::VERSION_MARKER, FetchResult::http(503, ''));
+
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        self::assertSame(array_merge([ContentTypes::VERSION_MARKER], ServedSet::compiled()->paths()), $this->requested());
+    }
+
+    /**
+     * A readable marker without ``served`` (an older origin, or a rollback)
+     * still means the compiled tables, whatever was stored before.
+     */
+    public function testAReadableMarkerWithoutServedFollowsTheCompiledTables(): void
+    {
+        $this->serveBodies();
+        $this->serveMarker(['served' => self::served(['llms.txt' => 'text/plain; charset=utf-8'])]);
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        $this->serveMarker([]);
+        $this->fetcher->requested = [];
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        self::assertSame(array_merge([ContentTypes::VERSION_MARKER], ServedSet::compiled()->paths()), $this->requested());
     }
 
     public function testAFileTheSetLeavesOutKeepsServingUntilTheOriginAnswers404(): void

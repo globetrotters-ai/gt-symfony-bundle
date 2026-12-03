@@ -43,6 +43,7 @@
         "symfony/yaml": "^6.4|^7.0"
     },
     "suggest": {
+        "symfony/routing": "Lets a file only the origin marker names yield to a route of the application (installed with symfony/framework-bundle)",
         "symfony/scheduler": "Run refreshes via symfony/scheduler instead of cron",
         "symfony/messenger": "Required together with symfony/scheduler",
         "twig/twig": "Enables the gt_ai_presence_head() Twig function",

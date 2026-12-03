@@ -25,8 +25,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   member, or one over 64 entries, keeps the compiled tables, exactly as
   before.
 - **The origin marker can name the breadcrumb's host.** Its `presenceOrigin`
-  (`scheme://host[:port]`, lower case) is used for the subdomain breadcrumb
+  (`scheme://host[:port]`, lower case, valid DNS labels, port 1-65535) is used for the subdomain breadcrumb
   when present; without it the host is derived from `ai.json` as before.
+- **A file left out for an application route is logged.** A refresh names
+  the files the marker lists that the bundle does not serve because the
+  application routes those paths itself; with a catch-all route that is
+  every file Globetrotters adds beyond the compiled set.
+- **An unreadable marker keeps the last served set.** When the marker
+  cannot be fetched or parsed, the refresh pulls the set it followed last
+  time rather than the compiled tables, which could require files a smaller
+  published set no longer has.
 - **A breadcrumb that turns itself off says why.** Under the
   `subdomain_breadcrumb` profile, a refresh after which no presence origin can
   be determined logs one warning with the reason.
