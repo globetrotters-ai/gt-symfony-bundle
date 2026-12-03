@@ -9,6 +9,10 @@ namespace Globetrotters\AiPresenceBundle\Analytics;
  * its wire cap. Separate from {@see IngestTransportInterface}, so a transport
  * written against that interface keeps loading unchanged; {@see Flusher}
  * falls back to its compiled ``wireCap()``.
+ *
+ * A service that decorates or replaces ``IngestTransportInterface`` should
+ * implement this too (delegating to the inner transport), or the synced
+ * ``bodyBytes`` / ``compressedBodyBytes`` never reach the wire cap.
  */
 interface LimitsAwareTransportInterface
 {

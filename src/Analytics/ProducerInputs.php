@@ -19,8 +19,8 @@ use Symfony\Contracts\Service\ResetInterface;
  * and must never decode the range list. It depends on the directory and the
  * clock alone.
  *
- * A member is used only while the file was fetched less than
- * {@see STALE_AFTER_SECONDS} ago; otherwise, and on an install that does not
+ * A member is used only while the file was fetched at most
+ * {@see STALE_AFTER_SECONDS} ago (the boundary the other synced lists use); otherwise, and on an install that does not
  * report, {@see CaptureRules::compiled()} and {@see Limits::compiled()} apply.
  * Both are validated when stored and again when read, so a hand-edited file
  * cannot put a bad pattern in front of preg_match().
@@ -140,7 +140,8 @@ final class ProducerInputs implements ResetInterface
     private function fresh(): ?array
     {
         $stored = $this->stored();
-        if (null === $stored || $this->now() - $stored['fetched_at'] >= self::STALE_AFTER_SECONDS) {
+        // Past 14 days, as the other synced lists read it, so all four agree.
+        if (null === $stored || $this->now() - $stored['fetched_at'] > self::STALE_AFTER_SECONDS) {
             return null;
         }
 

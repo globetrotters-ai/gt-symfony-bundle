@@ -51,7 +51,7 @@ final class ProducerInputsTest extends TestCase
             'aiBrowserPattern' => 'acmeai',
             'assetExtensions' => ['acme'],
             'skippedPrefixes' => ['/private'],
-        ], ['pageViewsPerPathPerMinute' => 5, 'flushIntervalSeconds' => 60]));
+        ], ['pageViewsPerPathPerMinute' => 5, 'flushIntervalSeconds' => 1200]));
 
         $inputs = $this->inputs();
         $capture = $inputs->capture();
@@ -63,7 +63,7 @@ final class ProducerInputsTest extends TestCase
         self::assertFalse($capture->isAssetExtension('css'));
         self::assertSame(['/private'], $capture->skippedPrefixes());
         self::assertSame(5, $inputs->limits()->pageViewsPerPathPerMinute());
-        self::assertSame(60, $inputs->limits()->flushIntervalSeconds());
+        self::assertSame(1200, $inputs->limits()->flushIntervalSeconds());
         self::assertSame(Limits::COMPILED['bodyBytes'], $inputs->limits()->bodyBytes(), 'a missing limit keeps its compiled value');
     }
 
@@ -153,11 +153,11 @@ final class ProducerInputsTest extends TestCase
     #[DataProvider('badLimits')]
     public function testALimitThatIsNotAPositiveIntegerKeepsItsCompiledValue(mixed $value): void
     {
-        $this->inputs()->store('v1', null, ['pageViewsPerPathPerMinute' => $value, 'bodyBytes' => 1000]);
+        $this->inputs()->store('v1', null, ['pageViewsPerPathPerMinute' => $value, 'bodyBytes' => 100000]);
 
         $limits = $this->inputs()->limits();
         self::assertSame(120, $limits->pageViewsPerPathPerMinute());
-        self::assertSame(1000, $limits->bodyBytes());
+        self::assertSame(100000, $limits->bodyBytes());
     }
 
     public function testAnUnknownLimitIsIgnored(): void
@@ -165,12 +165,38 @@ final class ProducerInputsTest extends TestCase
         self::assertSame(['fieldChars' => 600], Limits::sanitize(['fieldChars' => 600, 'somethingNew' => 5]));
     }
 
-    public function testAMemberFetched14DaysAgoIsStale(): void
+    /**
+     * @return iterable<string, array{string, int}>
+     */
+    public static function outOfRangeLimits(): iterable
+    {
+        yield 'a body cap that would starve the lane' => ['bodyBytes', 1000];
+        yield 'a buffer ten times too big' => ['bufferBytes', 524288 * 10 + 1];
+        yield 'a count ten times too big' => ['pageViewsPerPathPerMinute', 1201];
+        yield 'a flush shorter than two Scheduler polls' => ['flushIntervalSeconds', 599];
+        yield 'a flush longer than an hour' => ['flushIntervalSeconds', 3601];
+    }
+
+    #[DataProvider('outOfRangeLimits')]
+    public function testALimitOutsideItsRangeKeepsItsCompiledValue(string $key, int $value): void
+    {
+        self::assertSame([], Limits::sanitize([$key => $value]));
+        [$min, $max] = Limits::range($key);
+        self::assertSame([$key => $min], Limits::sanitize([$key => $min]));
+        self::assertSame([$key => $max], Limits::sanitize([$key => $max]));
+    }
+
+    public function testACountMayGoDownToOne(): void
+    {
+        self::assertSame(['pageViewsPerPathPerMinute' => 1], Limits::sanitize(['pageViewsPerPathPerMinute' => 1]));
+    }
+
+    public function testAMemberFetchedMoreThan14DaysAgoIsStale(): void
     {
         $this->inputs()->store('v1', ['aiBrowserPattern' => 'acmeai'], ['fieldChars' => 600]);
 
-        $this->clock->modify('+14 days -1 second');
-        self::assertFalse($this->inputs()->isStale());
+        $this->clock->modify('+14 days');
+        self::assertFalse($this->inputs()->isStale(), 'still fresh at exactly 14 days, as the other synced lists read it');
         self::assertSame(600, $this->inputs()->limits()->fieldChars());
 
         $this->clock->modify('+1 second');

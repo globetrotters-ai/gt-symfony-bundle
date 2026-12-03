@@ -11,8 +11,20 @@ namespace Globetrotters\AiPresenceBundle\Analytics;
  * Served in the ranges document's ``limits`` member (producer contract v8)
  * and compiled here as the floor ({@see COMPILED}, the values the contract
  * states). A served value replaces its compiled one only when it is a
- * positive integer; a missing or bad one keeps the compiled value, and an
- * unknown key is ignored. Kept in step with ``gt-wordpress-plugin``.
+ * positive integer inside {@see range()}; a missing or bad one keeps the
+ * compiled value, and an unknown key is ignored.
+ *
+ * The range is this bundle's own defence in depth, not the contract's: at
+ * most ten times the compiled value, so one bad document cannot unbound the
+ * files the lane writes on the request path, and for a size (bytes or
+ * characters, {@see SIZE_KEYS}) at least a tenth of it, so it cannot starve
+ * the lane either (a 1-byte body cap discards every event); a count may go
+ * down to 1. ``flushIntervalSeconds`` is held to
+ * 600-3600 s: the Scheduler lane polls every 5 minutes, so anything shorter
+ * than two polls would skip alternate flushes, and past an hour events near
+ * the backend's 90-minute staleness window get re-stamped.
+ *
+ * Kept in step with ``gt-wordpress-plugin``.
  *
  * ``batchesPerMinute`` and ``batchesPerMinutePerIp`` are the backend's own
  * rate limits, kept for completeness: one flush every 15 minutes is far under
@@ -40,6 +52,12 @@ final class Limits
         'flushIntervalSeconds' => 900,
     ];
 
+    /** Limits that are a size, so a tiny value would starve the lane. */
+    public const SIZE_KEYS = ['bodyBytes', 'compressedBodyBytes', 'fieldChars', 'signatureChars', 'pageViewBodyBytes', 'bufferBytes'];
+
+    /** The synced flush interval's bounds, in seconds. */
+    public const FLUSH_INTERVAL_RANGE = [600, 3600];
+
     /**
      * @param array<string, int> $values every key of {@see COMPILED}
      */
@@ -61,7 +79,7 @@ final class Limits
 
     /**
      * The usable values of a ``limits`` member, as they are stored: known keys
-     * holding a positive integer.
+     * holding a positive integer inside {@see range()}.
      *
      * @return array<string, int>
      */
@@ -74,12 +92,30 @@ final class Limits
         $sanitized = [];
         foreach (array_keys(self::COMPILED) as $key) {
             $value = $limits[$key] ?? null;
-            if (\is_int($value) && $value > 0) {
+            [$min, $max] = self::range($key);
+            if (\is_int($value) && $value >= $min && $value <= $max) {
                 $sanitized[$key] = $value;
             }
         }
 
         return $sanitized;
+    }
+
+    /**
+     * The values a synced limit may take, inclusive.
+     *
+     * @return array{0: int, 1: int}
+     */
+    public static function range(string $key): array
+    {
+        if ('flushIntervalSeconds' === $key) {
+            return self::FLUSH_INTERVAL_RANGE;
+        }
+        $compiled = self::COMPILED[$key] ?? 1;
+
+        $min = \in_array($key, self::SIZE_KEYS, true) ? intdiv($compiled, 10) : 1;
+
+        return [max(1, $min), $compiled * 10];
     }
 
     public function eventsPerBatch(): int

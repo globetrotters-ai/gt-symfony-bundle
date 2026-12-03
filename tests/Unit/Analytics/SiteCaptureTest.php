@@ -143,6 +143,8 @@ final class SiteCaptureTest extends TestCase
         self::assertSame('2026-10-15T10:00:00Z', $payload['ts']);
     }
 
+    private const LONG_ACME_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) AcmeBot/1.0';
+
     public function testTheSyncedCaptureMemberDrivesTheGate(): void
     {
         $inputs = new ProducerInputs(new BufferDirectory($this->dir), $this->clock);
@@ -150,7 +152,7 @@ final class SiteCaptureTest extends TestCase
             'siteBotPattern' => 'acmebot',
             'assetExtensions' => ['acme'],
             'skippedPrefixes' => ['/private'],
-        ], ['fieldChars' => 10]));
+        ], ['fieldChars' => 60]));
         $options = $this->options();
         $capture = new SiteCapture($this->buffer, $options, new ClientIpResolver($options), $this->ranges(), $this->clock, $inputs);
 
@@ -158,10 +160,10 @@ final class SiteCaptureTest extends TestCase
         self::assertFalse($capture->capture($this->request('/private/x', 'AcmeBot/1.0'), $this->html()));
         self::assertFalse($capture->capture($this->request('/file.ACME', 'AcmeBot/1.0'), $this->html()));
         self::assertFalse($capture->capture($this->request('/_profiler/abc', 'AcmeBot/1.0'), $this->html()), 'framework prefixes are the bundle\'s own');
-        self::assertTrue($capture->capture($this->request('/app.css', 'Mozilla/5.0 AcmeBot/1.0'), $this->html()), 'the synced list replaces the compiled one');
+        self::assertTrue($capture->capture($this->request('/app.css', self::LONG_ACME_UA), $this->html()), 'the synced list replaces the compiled one');
         self::assertTrue($capture->capture($this->request('/.well-known/page', 'AcmeBot/1.0'), $this->html()));
 
-        self::assertSame('Mozilla/5.', $this->buffer->claim(1)[0]->ua(), 'clipped at the synced fieldChars');
+        self::assertSame(substr(self::LONG_ACME_UA, 0, 60), $this->buffer->claim(1)[0]->ua(), 'clipped at the synced fieldChars');
     }
 
     public function testVerifiedFalseAndNull(): void

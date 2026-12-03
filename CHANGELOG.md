@@ -63,8 +63,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   report, the compiled values apply, as before. Each value is validated before
   use: a pattern must be the contract's subset (alternation of lower-case
   literals, optionally behind a negative lookbehind) and compile, a list keeps
-  its first 128 valid entries, a limit must be a positive integer; anything
-  else keeps its compiled value. The profiler prefixes stay the bundle's own.
+  its first 128 valid entries, a limit must be a positive integer no more than
+  ten times its compiled value (a byte or character size at least a tenth of
+  it, the flush interval 10 to 60 minutes); anything else keeps its compiled
+  value. The profiler prefixes stay the bundle's own. `gt:status` shows the
+  version, age and flush interval in force. A custom ingest transport can
+  implement `LimitsAwareTransportInterface` to follow the synced body caps.
 - **The page-view counter is rate limited and clipped.** A path takes at most
   120 views a minute (`pageViewsPerPathPerMinute`); the rest are dropped. A
   day's count for one row stops at 10,000,000 (`pageViewCount`). Both come

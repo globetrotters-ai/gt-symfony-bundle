@@ -53,13 +53,13 @@ final class FlushGateTest extends TestCase
     {
         $directory = new BufferDirectory($this->dir);
         $inputs = new ProducerInputs($directory, $this->clock);
-        self::assertTrue($inputs->store('v1', null, ['flushIntervalSeconds' => 300]));
+        self::assertTrue($inputs->store('v1', null, ['flushIntervalSeconds' => 600]));
         $gate = new FlushGate($directory, $this->clock, $inputs);
-        self::assertSame(300, $gate->interval());
+        self::assertSame(600, $gate->interval());
         self::assertSame(FlushGate::INTERVAL_SECONDS, $this->gate->interval());
 
         $gate->stamp();
-        $this->clock->sleep(300);
+        $this->clock->sleep(600);
         self::assertTrue($gate->isDue());
         self::assertFalse($this->gate->isDue(), 'the compiled interval has not elapsed');
     }
