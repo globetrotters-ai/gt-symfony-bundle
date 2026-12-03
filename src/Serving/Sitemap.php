@@ -61,7 +61,7 @@ final class Sitemap
      *
      * The homepage first — it is the presence's landing page, the one URL the
      * host is certain to answer, and the page this bundle injects JSON-LD into
-     * — then every cached artefact, in {@see ContentTypes} order, then the
+     * — then every cached artefact, in served order, then the
      * {@see ApiCatalog} whenever it has something to list.
      *
      * Two deliberate omissions:
@@ -132,16 +132,17 @@ final class Sitemap
      */
     private function artefactPaths(): array
     {
+        $served = $this->cache->served();
         $paths = [];
-        foreach (ContentTypes::paths() as $path) {
-            if (ContentTypes::VERSION_MARKER !== $path && null !== $this->cache->get($path)) {
+        foreach ($served->paths() as $path) {
+            if (null !== $this->cache->get($path)) {
                 $paths[] = '/'.$path;
             }
         }
         // Rendered from the same cache, so it is served exactly when one of its
-        // targets is among the artefacts above (see ApiCatalog::RELS), and is
-        // dated by the same change.
-        foreach (array_keys(ApiCatalog::RELS) as $target) {
+        // targets is among the artefacts above (see ApiCatalog), and is dated
+        // by the same change.
+        foreach ($served->catalogRels() as [$target]) {
             if (\in_array('/'.$target, $paths, true)) {
                 $paths[] = '/'.ApiCatalog::PATH;
                 break;

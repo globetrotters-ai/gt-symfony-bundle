@@ -44,7 +44,7 @@ final class BreadcrumbRenderer
 
     /**
      * Both halves plus their guards, derived from one read of the cached
-     * ai.json, or null when this install emits no breadcrumb.
+     * marker and ai.json, or null when this install emits no breadcrumb.
      *
      * Read per call rather than memoized here: a refresh can land between two
      * requests of a long-lived worker, and picking up a hostname flip without a
@@ -58,7 +58,7 @@ final class BreadcrumbRenderer
         }
 
         $aiJson = $this->cache->get('ai.json');
-        $origin = Breadcrumb::originFrom($aiJson);
+        $origin = Breadcrumb::origin($this->cache->get(ContentTypes::VERSION_MARKER), $aiJson);
         if ('' === $origin) {
             return null;
         }

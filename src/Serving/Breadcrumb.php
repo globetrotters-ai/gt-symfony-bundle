@@ -74,6 +74,36 @@ final class Breadcrumb
     private const DEFAULT_ANCHOR_TEXT = 'Our AI presence';
 
     /**
+     * The canonical Globetrotters origin for this bundle: the origin marker's
+     * ``presenceOrigin`` when it carries a well-formed one (since 0.14.0),
+     * otherwise {@see self::originFrom()} over ai.json, unchanged. The backend
+     * renders both from the same publish, so they agree; the marker's is simply
+     * stated rather than inferred.
+     */
+    public static function origin(?string $marker, ?string $aiJson): string
+    {
+        $stated = self::presenceOriginFrom($marker);
+
+        return '' !== $stated ? $stated : self::originFrom($aiJson);
+    }
+
+    /**
+     * The marker's ``presenceOrigin``, or '' when it carries none or one that
+     * is not exactly ``scheme://host[:port]`` in lower case with an http(s)
+     * scheme. A malformed value reads as absent, so ai.json still decides.
+     */
+    public static function presenceOriginFrom(?string $marker): string
+    {
+        $decoded = json_decode((string) $marker, true);
+        $value = \is_array($decoded) ? ($decoded['presenceOrigin'] ?? null) : null;
+        if (!\is_string($value) || 1 !== preg_match('#^https?://[a-z0-9.-]+(?::[0-9]{1,5})?$#D', $value)) {
+            return '';
+        }
+
+        return self::originOf($value) === $value ? $value : '';
+    }
+
+    /**
      * The canonical Globetrotters origin (scheme, host and any non-default
      * port), or '' when the cached ai.json cannot supply one — an unparseable
      * body, or the relative links the disk backend emits outside production.
@@ -144,11 +174,12 @@ final class Breadcrumb
      *
      * Since 0.7.0 that is all four: ``.well-known/ai-catalog.json`` joined the
      * served set, and was until then the one relation naming the Globetrotters
-     * host. A file outside {@see ContentTypes::MAP} would still name it, since
-     * the Globetrotters copy would be the only one there is.
+     * host. A file this install does not serve would still name it, since the
+     * Globetrotters copy would be the only one there is.
      *
-     * The test is {@see ContentTypes::has()} rather than a hardcoded split, so a
-     * file added to the served set starts resolving locally on its own. This
+     * The test is the cache (or {@see ContentTypes::has()} without one) rather
+     * than a hardcoded split, so a file added to the served set starts
+     * resolving locally on its own. This
      * matches ``Breadcrumbs::href()`` in gt-wordpress-plugin exactly — the two
      * must stay behaviourally aligned.
      *
@@ -214,7 +245,10 @@ final class Breadcrumb
      */
     private static function href(string $path, string $origin, ?\Closure $isCached): string
     {
-        $local = ContentTypes::has($path) && (null === $isCached || $isCached($path));
+        // A cached file is a served one: the cache holds exactly the files of
+        // the set it was pulled against, which since 0.14.0 the origin marker
+        // can extend beyond ContentTypes.
+        $local = null === $isCached ? ContentTypes::has($path) : $isCached($path);
 
         return $local ? '/'.$path : self::escape($origin).'/'.$path;
     }

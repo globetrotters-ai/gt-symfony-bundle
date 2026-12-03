@@ -29,6 +29,7 @@ use Globetrotters\AiPresenceBundle\Serving\BreadcrumbInjector;
 use Globetrotters\AiPresenceBundle\Serving\BreadcrumbRenderer;
 use Globetrotters\AiPresenceBundle\Serving\ConditionalGetSubscriber;
 use Globetrotters\AiPresenceBundle\Serving\HeadInjector;
+use Globetrotters\AiPresenceBundle\Serving\HostRoutes;
 use Globetrotters\AiPresenceBundle\Serving\LinkHeader;
 use Globetrotters\AiPresenceBundle\Serving\RobotsFilter;
 use Globetrotters\AiPresenceBundle\Serving\Router;
@@ -99,7 +100,15 @@ return static function (ContainerConfigurator $container): void {
             param('kernel.environment'),
             service(RefreshFailure::class),
             service(PoolFailureLog::class),
+            service('logger')->nullOnInvalid(),
+            service(BreadcrumbOptions::class),
+            service(HostRoutes::class),
         ]);
+
+    // A path only the origin marker names is refused where the app routes it.
+    // No router without symfony/routing, and then nothing is.
+    $services->set(HostRoutes::class)
+        ->args([service('router')->nullOnInvalid()]);
 
     // Outside the pool: a pool that refused the bundle refuses this too.
     $services->set(RefreshFailure::class)
@@ -115,7 +124,7 @@ return static function (ContainerConfigurator $container): void {
         ->args([service(Options::class), service(ArtefactCache::class)]);
 
     $services->set(Router::class)
-        ->args([service(ArtefactCache::class), service(Options::class), service(Sitemap::class), service(ApiCatalog::class)])
+        ->args([service(ArtefactCache::class), service(Options::class), service(Sitemap::class), service(ApiCatalog::class), service(HostRoutes::class)])
         ->tag('kernel.event_subscriber');
 
     $services->set(HeadInjector::class)

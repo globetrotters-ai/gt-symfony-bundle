@@ -16,6 +16,10 @@ namespace Globetrotters\AiPresenceBundle\Serving;
  * URL rather than served locally.
  *
  * Paths are apex-relative, without a leading slash.
+ *
+ * Since 0.14.0 these are the floor, not the whole story: the origin marker's
+ * ``served`` member can supersede them ({@see ServedSet}), and every reader
+ * goes through the set the cache holds rather than through this class.
  */
 final class ContentTypes
 {
@@ -76,6 +80,14 @@ final class ContentTypes
     public static function has(string $path): bool
     {
         return isset(self::MAP[$path]);
+    }
+
+    /**
+     * @return array<string, string> alias → artefact
+     */
+    public static function aliases(): array
+    {
+        return self::ALIASES;
     }
 
     /**
