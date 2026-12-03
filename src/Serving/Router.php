@@ -139,6 +139,7 @@ final class Router implements EventSubscriberInterface
         private readonly Options $options,
         private readonly Sitemap $sitemap,
         private readonly ApiCatalog $apiCatalog,
+        private readonly ?HostRoutes $hostRoutes = null,
     ) {
     }
 
@@ -185,6 +186,14 @@ final class Router implements EventSubscriberInterface
                 $this->serveIndexNowKey($event, $request, $path);
             }
 
+            return;
+        }
+
+        // A path only the origin marker names yields to a route of the app,
+        // asked with this very request: host-bound routes and routes deployed
+        // since the last refresh included.
+        if (!ServedSet::isCompiledPath($path) && null !== $this->hostRoutes
+            && $this->hostRoutes->claims($path, $request)) {
             return;
         }
 

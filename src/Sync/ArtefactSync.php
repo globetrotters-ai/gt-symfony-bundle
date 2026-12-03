@@ -11,16 +11,13 @@ use Globetrotters\AiPresenceBundle\Client\FetcherInterface;
 use Globetrotters\AiPresenceBundle\Client\FetchResult;
 use Globetrotters\AiPresenceBundle\Serving\Breadcrumb;
 use Globetrotters\AiPresenceBundle\Serving\ContentTypes;
+use Globetrotters\AiPresenceBundle\Serving\HostRoutes;
 use Globetrotters\AiPresenceBundle\Serving\IndexNowKey;
 use Globetrotters\AiPresenceBundle\Serving\ServedSet;
 use Globetrotters\AiPresenceBundle\Settings\BreadcrumbOptions;
 use Globetrotters\AiPresenceBundle\Settings\Options;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Clock\ClockInterface;
-use Symfony\Component\Routing\Exception\MethodNotAllowedException;
-use Symfony\Component\Routing\Exception\NoConfigurationException;
-use Symfony\Component\Routing\Exception\ResourceNotFoundException;
-use Symfony\Component\Routing\Matcher\UrlMatcherInterface;
 
 /**
  * One refresh: fetch the full required artefact set and only overwrite the
@@ -53,7 +50,7 @@ final class ArtefactSync
         private readonly ?PoolFailureLog $poolLog = null,
         private readonly ?LoggerInterface $logger = null,
         private readonly ?BreadcrumbOptions $breadcrumb = null,
-        private readonly ?UrlMatcherInterface $routes = null,
+        private readonly ?HostRoutes $routes = null,
     ) {
     }
 
@@ -287,33 +284,10 @@ final class ArtefactSync
 
         // A compiled path is served whatever the app routes, as it always has
         // been (Router pre-empts a catch-all on purpose). A path only the
-        // marker names must not shadow a page of the site.
-        $compiled = ServedSet::compiled();
-        $known = $compiled->files() + $compiled->aliases();
-
-        return $served->filter(fn (string $path): bool => isset($known[$path]) || !$this->hostRoutes($path));
-    }
-
-    /**
-     * Whether the host application has a route at this path.
-     */
-    private function hostRoutes(string $path): bool
-    {
-        if (null === $this->routes) {
-            return false;
-        }
-        try {
-            $this->routes->match('/'.$path);
-        } catch (ResourceNotFoundException|NoConfigurationException) {
-            return false;
-        } catch (MethodNotAllowedException) {
-            return true;
-        } catch (\Throwable) {
-            // Cannot tell: refuse rather than risk shadowing a page.
-            return true;
-        }
-
-        return true;
+        // marker names must not shadow a page of the site. Best effort with no
+        // request; Router asks again with the real one.
+        return $served->filter(fn (string $path): bool => ServedSet::isCompiledPath($path)
+            || !($this->routes?->claims($path) ?? false));
     }
 
     /**
@@ -472,10 +446,12 @@ final class ArtefactSync
      */
     private static function unpublishableJson(string $type, string $body): ?string
     {
-        $isJsonLd = str_starts_with($type, 'application/ld+json');
-        if (!$isJsonLd && !str_starts_with($type, 'application/json')) {
+        // Every JSON media type, whatever its case or ``+json`` suffix: a
+        // marker can name one the compiled tables never did.
+        if (!ServedSet::isJson($type)) {
             return null;
         }
+        $isJsonLd = 1 === preg_match('#^application/ld\+json\s*(?:;|$)#i', $type);
 
         if ('' === trim($body)) {
             return 'empty body where a JSON document was expected';

@@ -8,6 +8,7 @@ use Globetrotters\AiPresenceBundle\Cache\ArtefactCache;
 use Globetrotters\AiPresenceBundle\Client\FetchResult;
 use Globetrotters\AiPresenceBundle\Serving\ApiCatalog;
 use Globetrotters\AiPresenceBundle\Serving\ContentTypes;
+use Globetrotters\AiPresenceBundle\Serving\HostRoutes;
 use Globetrotters\AiPresenceBundle\Serving\LinkHeader;
 use Globetrotters\AiPresenceBundle\Serving\Router;
 use Globetrotters\AiPresenceBundle\Serving\ServedSet;
@@ -67,7 +68,7 @@ final class ArtefactSyncServedSetTest extends TestCase
         $this->logger = new RecordingLogger();
     }
 
-    private function sync(string $profile = 'full_apex', ?UrlMatcher $routes = null): ArtefactSync
+    private function sync(string $profile = 'full_apex', ?HostRoutes $routes = null): ArtefactSync
     {
         return new ArtefactSync(
             $this->fetcher,
@@ -116,12 +117,12 @@ final class ArtefactSyncServedSetTest extends TestCase
         return $served;
     }
 
-    private function serve(string $path): ?string
+    private function serve(string $path, ?HostRoutes $routes = null, string $host = 'acme.example'): ?string
     {
-        $router = new Router($this->cache, $this->options, new Sitemap($this->options, $this->cache), new ApiCatalog($this->cache));
+        $router = new Router($this->cache, $this->options, new Sitemap($this->options, $this->cache), new ApiCatalog($this->cache), $routes);
         $event = new RequestEvent(
             $this->createStub(HttpKernelInterface::class),
-            Request::create('https://acme.example'.$path),
+            Request::create('https://'.$host.$path),
             HttpKernelInterface::MAIN_REQUEST,
         );
         $router->onKernelRequest($event);
@@ -265,12 +266,72 @@ final class ArtefactSyncServedSetTest extends TestCase
             'about' => 'text/plain',
         ])]);
 
-        self::assertTrue($this->sync('full_apex', new UrlMatcher($routes, new RequestContext()))->run()->isSuccess());
+        self::assertTrue($this->sync('full_apex', new HostRoutes(new UrlMatcher($routes, new RequestContext())))->run()->isSuccess());
 
         // /about is a page of the site; /llms.txt is the bundle's whatever a
         // catch-all claims, as it always has been.
         self::assertSame([ContentTypes::VERSION_MARKER, 'llms.txt'], $this->requested());
         self::assertSame(['llms.txt'], $this->cache->served()->paths());
+    }
+
+    /**
+     * The refresh has no request, so a route bound to the site's host is
+     * invisible to it; the router asks again with the request it answers.
+     */
+    public function testAHostBoundRouteIsHonouredWhenServing(): void
+    {
+        $routes = new RouteCollection();
+        $routes->add('about', new Route('/about', host: 'www.acme.example'));
+        $context = new RequestContext();
+        $hostRoutes = new HostRoutes(new UrlMatcher($routes, $context));
+        $this->serveBodies();
+        $this->fetcher->on('/about', FetchResult::http(200, 'about us'));
+        $this->serveMarker(['served' => self::served([
+            'llms.txt' => 'text/plain; charset=utf-8',
+            'about' => 'text/plain',
+        ])]);
+
+        self::assertTrue($this->sync('full_apex', $hostRoutes)->run()->isSuccess());
+        self::assertSame(['llms.txt', 'about'], $this->cache->served()->paths(), 'missed without a request');
+
+        self::assertNull($this->serve('/about', $hostRoutes, 'www.acme.example'), 'the site answers its own page');
+        self::assertSame('text/plain about us', $this->serve('/about', $hostRoutes, 'other.example'));
+        self::assertSame('text/plain; charset=utf-8 hello', $this->serve('/llms.txt', $hostRoutes, 'www.acme.example'));
+        self::assertSame('localhost', $context->getHost(), 'the shared context is put back');
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function jsonTypesTheCompiledTablesNeverNamed(): iterable
+    {
+        yield 'a vendor +json' => ['application/vnd.acme+json'];
+        yield 'upper case' => ['Application/JSON'];
+        yield 'JSON-LD, upper case' => ['APPLICATION/LD+JSON'];
+    }
+
+    /**
+     * A 200 maintenance page in place of a JSON document fails the pull,
+     * whatever spelling of a JSON media type the marker uses.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('jsonTypesTheCompiledTablesNeverNamed')]
+    public function testAJsonFileOfAnyJsonTypeMustParse(string $type): void
+    {
+        $this->serveBodies();
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        $this->fetcher->on('/feeds/events.json', FetchResult::http(200, '<html>Down for maintenance</html>'));
+        $this->serveMarker(['served' => self::served([
+            'llms.txt' => 'text/plain; charset=utf-8',
+            'feeds/events.json' => $type,
+        ])]);
+
+        $result = $this->sync()->run();
+
+        self::assertFalse($result->isSuccess());
+        self::assertStringContainsString('Rejected /feeds/events.json (not valid JSON', implode(' ', $result->errors()));
+        self::assertEquals(ServedSet::compiled(), $this->cache->served());
+        self::assertNull($this->cache->get('feeds/events.json'));
     }
 
     public function testAFileTheSetLeavesOutKeepsServingUntilTheOriginAnswers404(): void

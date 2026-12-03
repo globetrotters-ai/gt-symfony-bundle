@@ -35,9 +35,11 @@ final class ServedSet
 
     /**
      * ``type/subtype`` with optional ``; param=value`` parameters (RFC 9110
-     * tokens, a quoted value without quotes or backslashes inside).
+     * tokens, a quoted value without quotes, backslashes or control
+     * characters inside). Only spaces and tabs around ``;``: the value becomes
+     * a response header, so a CR or LF must never pass.
      */
-    private const CONTENT_TYPE_PATTERN = '#^[A-Za-z0-9!\#$&^_.+-]+/[A-Za-z0-9!\#$&^_.+-]+(?:\s*;\s*[A-Za-z0-9!\#$&^_.+-]+=(?:[A-Za-z0-9!\#$&^_.+-]+|"[^"\\\\]*"))*$#D';
+    private const CONTENT_TYPE_PATTERN = '#^[A-Za-z0-9!\#$&^_.+-]+/[A-Za-z0-9!\#$&^_.+-]+(?:[ \t]*;[ \t]*[A-Za-z0-9!\#$&^_.+-]+=(?:[A-Za-z0-9!\#$&^_.+-]+|"[^"\\\\\x00-\x1F\x7F]*"))*$#D';
 
     /**
      * Paths this bundle answers itself, or a Symfony application owns, which no
@@ -279,6 +281,18 @@ final class ServedSet
     }
 
     /**
+     * Whether a path is a file or alias of the compiled tables, or the version
+     * marker, which is
+     * served whatever the host application routes, as it always has been.
+     */
+    public static function isCompiledPath(string $path): bool
+    {
+        $compiled = self::compiled();
+
+        return ContentTypes::VERSION_MARKER === $path || isset($compiled->files[$path]) || isset($compiled->aliases[$path]);
+    }
+
+    /**
      * The served path an alias answers with, or the path itself.
      */
     public function resolve(string $path): string
@@ -330,10 +344,30 @@ final class ServedSet
         if (1 !== preg_match(self::CONTENT_TYPE_PATTERN, $type)) {
             return false;
         }
-        // Media types are case-insensitive (RFC 9110 §8.3.1).
-        $essence = strtolower(trim(explode(';', $type, 2)[0]));
+        $essence = self::essence($type);
 
-        return \in_array($essence, self::INERT_TYPES, true) || 1 === preg_match('#^application/[^/]+\+json$#D', $essence);
+        return \in_array($essence, self::INERT_TYPES, true) || self::isJson($type);
+    }
+
+    /**
+     * Whether a Content-Type names a JSON document: ``application/json`` or
+     * ``application/*+json``, in any case. Such a body must parse before it
+     * is cached.
+     */
+    public static function isJson(string $type): bool
+    {
+        $essence = self::essence($type);
+
+        return 'application/json' === $essence || 1 === preg_match('#^application/[^/]+\+json$#D', $essence);
+    }
+
+    /**
+     * The lower-cased ``type/subtype``: media types are case-insensitive
+     * (RFC 9110 §8.3.1).
+     */
+    private static function essence(string $type): string
+    {
+        return strtolower(trim(explode(';', $type, 2)[0]));
     }
 
     private static function isPath(string $path): bool

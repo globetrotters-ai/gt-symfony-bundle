@@ -163,6 +163,10 @@ final class ServedSetTest extends TestCase
         yield 'JSON as a text subtype' => ['text/json'];
         yield 'a +json lookalike' => ['application/json+xml'];
         yield 'trailing newline' => ["text/plain\n"];
+        yield 'CRLF before a parameter' => ["text/plain\r\n; charset=utf-8"];
+        yield 'LF before a parameter' => ["text/plain\n; charset=utf-8"];
+        yield 'CRLF inside a quoted value' => ["text/plain; a=\"x\r\nSet-Cookie: s=1\""];
+        yield 'NUL inside a quoted value' => ["text/plain; a=\"x\0\""];
     }
 
     #[DataProvider('rejectedContentTypes')]
@@ -253,8 +257,20 @@ final class ServedSetTest extends TestCase
         return $served;
     }
 
+    public function testEveryJsonMediaTypeIsJsonWhateverItsCase(): void
+    {
+        self::assertTrue(ServedSet::isJson('application/json'));
+        self::assertTrue(ServedSet::isJson('Application/JSON; charset=utf-8'));
+        self::assertTrue(ServedSet::isJson('application/ld+json'));
+        self::assertTrue(ServedSet::isJson('application/vnd.acme+JSON'));
+        self::assertFalse(ServedSet::isJson('text/plain'));
+        self::assertFalse(ServedSet::isJson('text/json'));
+        self::assertFalse(ServedSet::isJson('application/json+xml'));
+    }
+
     public function testParametersAndQuotedValuesAreAccepted(): void
     {
+        self::assertTrue(ServedSet::isContentType("text/plain;\tcharset=utf-8"));
         self::assertTrue(ServedSet::isContentType('application/json'));
         self::assertTrue(ServedSet::isContentType('text/plain; charset=utf-8'));
         self::assertTrue(ServedSet::isContentType('text/plain;charset="utf-8"; format=flowed'));
