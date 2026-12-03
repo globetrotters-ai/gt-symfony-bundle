@@ -9,6 +9,8 @@ use Globetrotters\AiPresenceBundle\Analytics\AiUserAgents;
 use Globetrotters\AiPresenceBundle\Analytics\AnalyticsOptions;
 use Globetrotters\AiPresenceBundle\Analytics\AnalyticsState;
 use Globetrotters\AiPresenceBundle\Analytics\BufferDirectory;
+use Globetrotters\AiPresenceBundle\Analytics\Limits;
+use Globetrotters\AiPresenceBundle\Analytics\ProducerInputs;
 use Globetrotters\AiPresenceBundle\Analytics\RangesFetch;
 use Globetrotters\AiPresenceBundle\Analytics\VendorRanges;
 use Globetrotters\AiPresenceBundle\Tests\Support\FakeIngestTransport;
@@ -37,6 +39,13 @@ final class VendorRangesTest extends TestCase
         .'{"platform":"chatgpt","start":"20.171.206.0","end":"20.171.206.255"}],'
         .'"aiReferrers":{"hosts":{"chatgpt.com":"chatgpt"},"utmSources":{},"searchHosts":[]},'
         .'"aiUserAgents":[{"name":"GPTBot"},{"name":"Applebot","fallbackGroup":"Googlebot"},{"name":"bad agent"}]}';
+
+    /** The same document since the producer inputs joined it (contract v8). */
+    public const LIST_WITH_INPUTS = '{"version":"3f2a9c1e0b7d","generatedAt":"2026-12-03T03:00:00Z","ranges":['
+        .'{"platform":"chatgpt","start":"20.171.206.0","end":"20.171.206.255"}],'
+        .'"aiReferrers":{"hosts":{},"utmSources":{},"searchHosts":[]},"aiUserAgents":[{"name":"GPTBot"}],'
+        .'"capture":{"siteBotPattern":"acmebot","aiBrowserPattern":"bad pattern!","assetExtensions":["css","BAD"],"somethingNew":1},'
+        .'"limits":{"pageViewsPerPathPerMinute":30,"bodyBytes":0,"somethingNew":5}}';
 
     private string $dir;
     private FakeIngestTransport $transport;
@@ -458,7 +467,90 @@ final class VendorRangesTest extends TestCase
         self::assertCount(2, (array) $this->userAgents()->agents());
     }
 
-    private function ranges(bool $withReferrers = true, bool $withAgents = true): VendorRanges
+    public function testA200WritesTheProducerInputsInTheirOwnFile(): void
+    {
+        $this->transport->willReturnRanges(RangesFetch::http(200, self::LIST_WITH_INPUTS));
+        $this->ranges()->refreshIfDue();
+
+        self::assertFileExists($this->dir.'/'.ProducerInputs::FILE);
+        $inputs = $this->inputs();
+        self::assertSame('3f2a9c1e0b7d', $inputs->version());
+        self::assertTrue($inputs->capture()->isSiteBot('AcmeBot/1.0'));
+        self::assertTrue($inputs->capture()->isAiBrowser('Comet/1.0'), 'a bad pattern keeps the compiled one');
+        self::assertTrue($inputs->capture()->isAssetExtension('css'));
+        self::assertFalse($inputs->capture()->isAssetExtension('wasm'), 'the synced list replaces the compiled one');
+        self::assertSame(30, $inputs->limits()->pageViewsPerPathPerMinute());
+        self::assertSame(Limits::COMPILED['bodyBytes'], $inputs->limits()->bodyBytes(), 'a bad limit keeps the compiled value');
+        self::assertSame('', $this->ranges()->lastError());
+    }
+
+    public function testA200WithoutCaptureOrLimitsMeansTheCompiledValues(): void
+    {
+        $this->transport->willReturnRanges(RangesFetch::http(200, self::LIST_WITH_AGENTS));
+        $this->ranges()->refreshIfDue();
+
+        $inputs = $this->inputs();
+        self::assertSame('3f2a9c1e0b7d', $inputs->version(), 'stored, so the next fetch stays conditional');
+        self::assertFalse($inputs->isStale());
+        self::assertSame(Limits::COMPILED, $inputs->limits()->toArray());
+        self::assertTrue($inputs->capture()->isAssetExtension('wasm'));
+    }
+
+    public function testA304RestampsTheProducerInputs(): void
+    {
+        $this->transport->willReturnRanges(RangesFetch::http(200, self::LIST_WITH_INPUTS));
+        $this->ranges()->refreshIfDue();
+
+        $this->clock->modify('+20 days');
+        self::assertSame(120, $this->inputs()->limits()->pageViewsPerPathPerMinute(), 'stale: the compiled value');
+        $this->transport->willReturnRanges(RangesFetch::http(304));
+        $this->ranges()->refreshIfDue();
+
+        self::assertSame('3f2a9c1e0b7d', $this->transport->rangeRequests[1]['version']);
+        self::assertSame($this->clock->now()->getTimestamp(), $this->inputs()->fetchedAt());
+        self::assertSame(30, $this->inputs()->limits()->pageViewsPerPathPerMinute(), 'confirmed fresh');
+        self::assertSame('', $this->ranges()->lastError());
+    }
+
+    /**
+     * The upgrade from a bundle that stores no producer inputs: every other
+     * list is stored at a version the backend need not move, so a conditional
+     * fetch would answer 304 and the inputs would never arrive.
+     */
+    public function testMissingProducerInputsDropIfNoneMatch(): void
+    {
+        $this->transport->willReturnRanges(RangesFetch::http(200, self::LIST_WITH_INPUTS));
+        $this->ranges(withInputs: false)->refreshIfDue();
+        self::assertFileDoesNotExist($this->dir.'/'.ProducerInputs::FILE);
+
+        $this->clock->modify('+1 day');
+        $this->transport->willReturnRanges(RangesFetch::http(200, self::LIST_WITH_INPUTS));
+        $this->ranges()->refreshIfDue();
+
+        self::assertSame('', $this->transport->rangeRequests[1]['version'], 'unconditional');
+        self::assertSame(30, $this->inputs()->limits()->pageViewsPerPathPerMinute());
+
+        $this->clock->modify('+1 day');
+        $this->transport->willReturnRanges(RangesFetch::http(304));
+        $this->ranges()->refreshIfDue();
+        self::assertSame('3f2a9c1e0b7d', $this->transport->rangeRequests[2]['version'], 'conditional again once all four are stored');
+    }
+
+    public function testAFailureKeepsThePreviousProducerInputs(): void
+    {
+        $this->transport->willReturnRanges(RangesFetch::http(200, self::LIST_WITH_INPUTS));
+        $this->ranges()->refreshIfDue();
+        $fetchedAt = $this->inputs()->fetchedAt();
+
+        $this->clock->modify('+1 day');
+        $this->transport->willReturnRanges(RangesFetch::http(500));
+        $this->ranges()->refreshIfDue();
+
+        self::assertSame($fetchedAt, $this->inputs()->fetchedAt(), 'not re-stamped');
+        self::assertSame(30, $this->inputs()->limits()->pageViewsPerPathPerMinute());
+    }
+
+    private function ranges(bool $withReferrers = true, bool $withAgents = true, bool $withInputs = true): VendorRanges
     {
         return new VendorRanges(
             new BufferDirectory($this->dir),
@@ -468,7 +560,13 @@ final class VendorRangesTest extends TestCase
             $this->clock,
             $withReferrers ? $this->referrers() : null,
             $withAgents ? $this->userAgents() : null,
+            $withInputs ? $this->inputs() : null,
         );
+    }
+
+    private function inputs(): ProducerInputs
+    {
+        return new ProducerInputs(new BufferDirectory($this->dir), $this->clock);
     }
 
     private function userAgents(): AiUserAgents

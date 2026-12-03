@@ -13,6 +13,7 @@ use Globetrotters\AiPresenceBundle\Analytics\EventBuffer;
 use Globetrotters\AiPresenceBundle\Analytics\FlushGate;
 use Globetrotters\AiPresenceBundle\Analytics\PageViewCounter;
 use Globetrotters\AiPresenceBundle\Analytics\PageViewOptions;
+use Globetrotters\AiPresenceBundle\Analytics\ProducerInputs;
 use Globetrotters\AiPresenceBundle\Analytics\ServedVersion;
 use Globetrotters\AiPresenceBundle\Analytics\VendorRanges;
 use Globetrotters\AiPresenceBundle\Cache\ArtefactCache;
@@ -192,6 +193,7 @@ return static function (ContainerConfigurator $container): void {
             service(ServedVersion::class),
             service(RefreshFailure::class),
             service(AiUserAgents::class),
+            service(ProducerInputs::class),
         ])
         ->tag('console.command');
 };

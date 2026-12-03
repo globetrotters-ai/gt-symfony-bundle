@@ -13,6 +13,7 @@ use Globetrotters\AiPresenceBundle\Analytics\EventBuffer;
 use Globetrotters\AiPresenceBundle\Analytics\FlushGate;
 use Globetrotters\AiPresenceBundle\Analytics\PageViewCounter;
 use Globetrotters\AiPresenceBundle\Analytics\PageViewOptions;
+use Globetrotters\AiPresenceBundle\Analytics\ProducerInputs;
 use Globetrotters\AiPresenceBundle\Analytics\ServedVersion;
 use Globetrotters\AiPresenceBundle\Analytics\VendorRanges;
 use Globetrotters\AiPresenceBundle\Cache\ArtefactCache;
@@ -59,6 +60,7 @@ final class StatusCommand extends Command
         private readonly ?ServedVersion $servedVersion = null,
         private readonly ?RefreshFailure $refreshFailure = null,
         private readonly ?AiUserAgents $aiUserAgents = null,
+        private readonly ?ProducerInputs $producerInputs = null,
     ) {
         parent::__construct();
     }
@@ -258,6 +260,7 @@ final class StatusCommand extends Command
             ['Page views', $this->pageViewMode()],
             ['AI referrer list', $this->aiReferrersStatus()],
             ['AI crawler registry', $this->aiUserAgentsStatus()],
+            ['Capture lists and limits', $this->producerInputsStatus()],
             ['Page views pending', $usable && null !== $this->pageViews
                 ? \sprintf('%d record(s) sealed; %d view(s) counted on open days', $this->pageViews->pendingRecords(), $this->pageViews->openViews())
                 : '—'],
@@ -386,6 +389,34 @@ final class StatusCommand extends Command
         );
     }
 
+    /**
+     * The synced capture lists and reporting limits. Fetched with the vendor
+     * ranges, so a fetch error shows on that row; without a fresh copy, the
+     * compiled values.
+     */
+    private function producerInputsStatus(): string
+    {
+        if (null === $this->producerInputs) {
+            return '-';
+        }
+        $fetched = $this->producerInputs->fetchedAt();
+        if (null === $fetched) {
+            return 'not fetched yet, so the compiled values apply (fetched with the AI vendor ranges)';
+        }
+
+        $days = intdiv(max(0, time() - $fetched), 86400);
+
+        return \sprintf(
+            '%s, version %s, fetched %s UTC (%d day%s ago), flush every %ds',
+            $this->producerInputs->isStale() ? 'STALE, so the compiled values apply' : 'fresh',
+            $this->producerInputs->version() ?? '-',
+            gmdate('Y-m-d H:i:s', $fetched),
+            $days,
+            1 === $days ? '' : 's',
+            $this->gate->interval(),
+        );
+    }
+
     private function pageViewMode(): string
     {
         if (null === $this->pageViewOptions || !$this->pageViewOptions->isEnabled()) {
@@ -407,7 +438,7 @@ final class StatusCommand extends Command
             return 'none has run yet';
         }
 
-        $due = $this->gate->isDue() ? 'due now' : 'next in '.max(0, FlushGate::INTERVAL_SECONDS - $this->sinceLastAttempt()).'s';
+        $due = $this->gate->isDue() ? 'due now' : 'next in '.max(0, $this->gate->interval() - $this->sinceLastAttempt()).'s';
 
         return \sprintf('%s (%s)', $lane, $due);
     }

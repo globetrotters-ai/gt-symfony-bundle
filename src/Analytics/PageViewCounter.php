@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Globetrotters\AiPresenceBundle\Analytics;
 
+use Symfony\Component\Clock\ClockInterface;
+
 /**
  * First-party page-view counts per UTC day, path, bucket and referring AI
  * platform, on the local filesystem next to the event buffer.
@@ -32,6 +34,15 @@ namespace Globetrotters\AiPresenceBundle\Analytics;
  * User-Agent string, no cookie, no referrer. A day, a path, a bucket, a
  * platform slug and a count.
  *
+ * Two bounds keep one path from running away with a day (producer contract
+ * v8): at most ``pageViewsPerPathPerMinute`` increments per path per minute —
+ * the rest are dropped — and no record's count past ``pageViewCount``. Both,
+ * like the paths-per-day cap and the retention window, are the synced
+ * ``limits`` while fresh ({@see ProducerInputs}), the compiled {@see Limits}
+ * otherwise. The rate window lives in the open day's own file (under
+ * {@see RATE_KEY}), so it is counted under the lock every increment already
+ * takes, shared by every worker, and costs no extra write.
+ *
  * Every method degrades instead of throwing. The increment is reached from a
  * request listener, and an unusable directory must cost the page view, never
  * the response.
@@ -41,18 +52,27 @@ final class PageViewCounter
     /**
      * Distinct paths a day may count; a new path past this goes to
      * {@see PageViewRules::OTHER_PATH}. Bounds the file an increment rewrites,
-     * and matches the backend's per-batch record cap.
+     * and matches the backend's per-batch record cap. The compiled
+     * ``pageViewPathsPerDay``.
      */
     public const MAX_PATHS_PER_DAY = 2000;
 
-    /** The contract's cap on ``pageViews`` records per envelope. */
+    /** The contract's cap on ``pageViews`` records per envelope: the compiled ``pageViewsPerBatch``. */
     public const MAX_RECORDS_PER_BATCH = 2000;
 
     /**
      * The backend accepts yesterday back to seven days ago (UTC, at arrival)
-     * and drops anything older, so an older day is deleted, not sent.
+     * and drops anything older, so an older day is deleted, not sent. The
+     * compiled ``pageViewAgeDays``.
      */
     public const RETENTION_DAYS = 7;
+
+    /**
+     * Reserved key in an open file holding the per-path rate window:
+     * ``{"m": <unix minute>, "p": {"<path>": <views this minute>}}``. No tab,
+     * so it never reaches the counts, like {@see GENERATION_KEY}.
+     */
+    public const RATE_KEY = '#rate';
 
     private const OPEN_FILE = '/^pageviews-(\d{4}-\d{2}-\d{2})\.json$/';
     private const SEALED_FILE = '/^pageviews-sealed-(\d{4}-\d{2}-\d{2})\.json$/';
@@ -82,8 +102,11 @@ final class PageViewCounter
 
     private const JSON_FLAGS = \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE;
 
-    public function __construct(private readonly BufferDirectory $directory)
-    {
+    public function __construct(
+        private readonly BufferDirectory $directory,
+        private readonly ?ProducerInputs $inputs = null,
+        private readonly ?ClockInterface $clock = null,
+    ) {
     }
 
     /**
@@ -93,6 +116,10 @@ final class PageViewCounter
      *
      * A platform that is not a slug ({@see PageViewRules::PLATFORM_PATTERN})
      * is counted as ``none``: it would otherwise corrupt the key.
+     *
+     * Also false, with nothing written, when the path the view lands on (its
+     * own, or ``(other)``) already took ``pageViewsPerPathPerMinute`` views
+     * this minute.
      */
     public function increment(string $day, string $path, string $bucket, string $platform = PageViewRules::PLATFORM_NONE): bool
     {
@@ -100,6 +127,7 @@ final class PageViewCounter
             return false;
         }
 
+        $limits = $this->limits();
         $file = $this->directory->path('pageviews-'.$day.'.json');
         for ($attempt = 0; $attempt < self::LOCK_ATTEMPTS; ++$attempt) {
             // Only read through: the new contents are renamed over the file,
@@ -125,15 +153,29 @@ final class PageViewCounter
                         continue;
                     }
 
-                    [$counts, $generation] = self::decodeOpen(self::readAll($handle));
+                    [$counts, $generation, $rate] = self::decodeOpen(self::readAll($handle));
                     $generation ??= random_int(1, \PHP_INT_MAX);
-                    $key = self::keyFor($counts, $path, self::prefix($bucket, $platform));
-                    $counts[$key] = ($counts[$key] ?? 0) + 1;
+                    $key = self::keyFor($counts, $path, self::prefix($bucket, $platform), $limits->pageViewPathsPerDay());
+
+                    // The rate window is per path landed on, so the (other)
+                    // row shares one allowance and the window stays bounded
+                    // by the paths-per-day cap.
+                    $landed = substr($key, (int) strpos($key, "\t") + 1);
+                    $minute = intdiv($this->now(), 60);
+                    if ($rate['m'] !== $minute) {
+                        $rate = ['m' => $minute, 'p' => []];
+                    }
+                    $seen = $rate['p'][$landed] ?? 0;
+                    if ($seen >= $limits->pageViewsPerPathPerMinute()) {
+                        return false;
+                    }
+                    $rate['p'][$landed] = $seen + 1;
+                    $counts[$key] = min(($counts[$key] ?? 0) + 1, $limits->pageViewCount());
 
                     // Renamed over the file while its lock is still held, so a
                     // write that dies halfway (a full disk, a killed worker)
                     // leaves yesterday's bytes, never a truncated day.
-                    return $this->replaceJson($file, (object) ([self::GENERATION_KEY => $generation] + $counts));
+                    return $this->replaceJson($file, (object) ([self::GENERATION_KEY => $generation, self::RATE_KEY => $rate] + $counts));
                 } finally {
                     flock($handle, \LOCK_UN);
                 }
@@ -217,7 +259,7 @@ final class PageViewCounter
         }
 
         $cutoff = (new \DateTimeImmutable($today, new \DateTimeZone('UTC')))
-            ->modify('-'.self::RETENTION_DAYS.' days')
+            ->modify('-'.$this->limits()->pageViewAgeDays().' days')
             ->format('Y-m-d');
 
         $removed = 0;
@@ -349,12 +391,13 @@ final class PageViewCounter
             $stat = fstat($handle);
             $source = self::fingerprint(false === $stat ? [] : $stat, $contents);
 
+            $clip = $this->limits()->pageViewCount();
             $records = [];
             foreach (self::decodeCounts($contents) as $key => $count) {
                 [$prefix, $path] = explode("\t", $key, 2);
                 [$bucket, $platform] = explode('@', $prefix, 2) + [1 => PageViewRules::PLATFORM_NONE];
                 $platform = self::platform($platform);
-                $records[] = ['id' => Uuid::v4(), 'day' => $day, 'path' => $path, 'bucket' => $bucket, 'platform' => $platform, 'count' => $count, 'src' => $source];
+                $records[] = ['id' => Uuid::v4(), 'day' => $day, 'path' => $path, 'bucket' => $bucket, 'platform' => $platform, 'count' => min($count, $clip), 'src' => $source];
             }
 
             if ([] !== $records) {
@@ -496,15 +539,14 @@ final class PageViewCounter
 
     /**
      * The key an increment lands on: the path's own, or ``(other)`` once the
-     * day counts {@see self::MAX_PATHS_PER_DAY} distinct paths and this is a
-     * new one. The cap is on paths, not keys, so a counted path keeps its
+     * day counts $maxPaths distinct paths and this is a new one. The cap is on paths, not keys, so a counted path keeps its
      * name in a bucket or platform row it had not been seen in, and a path's
      * rows are kept or folded together. A folded row keeps its prefix, so the
      * views under ``(other)`` still say where they came from.
      *
      * @param array<string, int> $counts
      */
-    private static function keyFor(array $counts, string $path, string $prefix): string
+    private static function keyFor(array $counts, string $path, string $prefix, int $maxPaths): string
     {
         $key = $prefix."\t".$path;
         if (isset($counts[$key]) || PageViewRules::OTHER_PATH === $path) {
@@ -520,7 +562,7 @@ final class PageViewCounter
         }
         unset($paths[PageViewRules::OTHER_PATH]);
 
-        return \count($paths) >= self::MAX_PATHS_PER_DAY
+        return \count($paths) >= $maxPaths
             ? $prefix."\t".PageViewRules::OTHER_PATH
             : $key;
     }
@@ -646,15 +688,15 @@ final class PageViewCounter
     }
 
     /**
-     * An open file's counts and generation, from one decode.
+     * An open file's counts, generation and rate window, from one decode.
      *
-     * @return array{0: array<string, int>, 1: int|null}
+     * @return array{0: array<string, int>, 1: int|null, 2: array{m: int|null, p: array<string, int>}}
      */
     private static function decodeOpen(string $contents): array
     {
         $decoded = json_decode($contents, true);
         if (!\is_array($decoded)) {
-            return [[], null];
+            return [[], null, ['m' => null, 'p' => []]];
         }
 
         $counts = [];
@@ -665,7 +707,28 @@ final class PageViewCounter
         }
         $generation = $decoded[self::GENERATION_KEY] ?? null;
 
-        return [$counts, \is_int($generation) ? $generation : null];
+        $rate = ['m' => null, 'p' => []];
+        $stored = $decoded[self::RATE_KEY] ?? null;
+        if (\is_array($stored) && \is_int($stored['m'] ?? null) && \is_array($stored['p'] ?? null)) {
+            $rate['m'] = $stored['m'];
+            foreach ($stored['p'] as $path => $seen) {
+                if (\is_string($path) && \is_int($seen)) {
+                    $rate['p'][$path] = $seen;
+                }
+            }
+        }
+
+        return [$counts, \is_int($generation) ? $generation : null, $rate];
+    }
+
+    private function limits(): Limits
+    {
+        return $this->inputs?->limits() ?? Limits::compiled();
+    }
+
+    private function now(): int
+    {
+        return null !== $this->clock ? $this->clock->now()->getTimestamp() : time();
     }
 
     private static function isDay(string $day): bool

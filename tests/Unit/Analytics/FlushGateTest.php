@@ -6,6 +6,7 @@ namespace Globetrotters\AiPresenceBundle\Tests\Unit\Analytics;
 
 use Globetrotters\AiPresenceBundle\Analytics\BufferDirectory;
 use Globetrotters\AiPresenceBundle\Analytics\FlushGate;
+use Globetrotters\AiPresenceBundle\Analytics\ProducerInputs;
 use Globetrotters\AiPresenceBundle\Tests\Support\TempDirectory;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Clock\MockClock;
@@ -46,6 +47,21 @@ final class FlushGateTest extends TestCase
 
         $this->clock->sleep(1);
         self::assertTrue($this->gate->isDue());
+    }
+
+    public function testTheSyncedIntervalReplacesTheCompiledOne(): void
+    {
+        $directory = new BufferDirectory($this->dir);
+        $inputs = new ProducerInputs($directory, $this->clock);
+        self::assertTrue($inputs->store('v1', null, ['flushIntervalSeconds' => 600]));
+        $gate = new FlushGate($directory, $this->clock, $inputs);
+        self::assertSame(600, $gate->interval());
+        self::assertSame(FlushGate::INTERVAL_SECONDS, $this->gate->interval());
+
+        $gate->stamp();
+        $this->clock->sleep(600);
+        self::assertTrue($gate->isDue());
+        self::assertFalse($this->gate->isDue(), 'the compiled interval has not elapsed');
     }
 
     public function testEveryLaneSharesTheOneStamp(): void

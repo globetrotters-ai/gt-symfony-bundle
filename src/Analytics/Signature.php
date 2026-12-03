@@ -20,7 +20,8 @@ use Symfony\Component\HttpFoundation\Request;
 final class Signature
 {
     /**
-     * Longest member kept. Longer than {@see Event::MAX_FIELD_CHARS}: a
+     * Longest member kept: the compiled ``signatureChars``
+     * ({@see Limits::COMPILED}). Longer than {@see Event::MAX_FIELD_CHARS}: a
      * ``Signature-Input`` with a ``keyid`` is already a few hundred bytes.
      */
     public const MAX_CHARS = 1024;
@@ -40,7 +41,7 @@ final class Signature
      *
      * @return array{agent: string, input: string, value: string, authority: string}|null
      */
-    public static function fromRequest(Request $request): ?array
+    public static function fromRequest(Request $request, int $maxChars = self::MAX_CHARS): ?array
     {
         $agent = trim((string) $request->headers->get('Signature-Agent', ''));
         $input = trim((string) $request->headers->get('Signature-Input', ''));
@@ -50,10 +51,10 @@ final class Signature
         }
 
         return [
-            'agent' => self::clip($agent),
-            'input' => self::clip($input),
-            'value' => self::clip($value),
-            'authority' => self::clip(self::authority($request)),
+            'agent' => self::clip($agent, $maxChars),
+            'input' => self::clip($input, $maxChars),
+            'value' => self::clip($value, $maxChars),
+            'authority' => self::clip(self::authority($request), $maxChars),
         ];
     }
 
@@ -64,7 +65,7 @@ final class Signature
      *
      * @return array{agent: string, input: string, value: string, authority: string}|null
      */
-    public static function fromBuffered(mixed $row): ?array
+    public static function fromBuffered(mixed $row, int $maxChars = self::MAX_CHARS): ?array
     {
         if (!\is_array($row)) {
             return null;
@@ -85,10 +86,10 @@ final class Signature
         }
 
         return [
-            'agent' => self::clip($agent),
-            'input' => self::clip($input),
-            'value' => self::clip($value),
-            'authority' => self::clip($authority),
+            'agent' => self::clip($agent, $maxChars),
+            'input' => self::clip($input, $maxChars),
+            'value' => self::clip($value, $maxChars),
+            'authority' => self::clip($authority, $maxChars),
         ];
     }
 
@@ -108,8 +109,8 @@ final class Signature
         }
     }
 
-    private static function clip(string $value): string
+    private static function clip(string $value, int $maxChars): string
     {
-        return \strlen($value) > self::MAX_CHARS ? substr($value, 0, self::MAX_CHARS) : $value;
+        return \strlen($value) > $maxChars ? substr($value, 0, max(1, $maxChars)) : $value;
     }
 }

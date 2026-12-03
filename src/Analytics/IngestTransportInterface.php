@@ -14,7 +14,9 @@ namespace Globetrotters\AiPresenceBundle\Analytics;
  *
  * The size caps live here rather than in the flusher because only the transport
  * knows whether a body will actually be compressed, and the backend applies a
- * different wire cap to each case.
+ * different wire cap to each case. The constants are the compiled caps; a
+ * transport that also implements {@see LimitsAwareTransportInterface} lets the
+ * synced ``limits`` replace them when fresh.
  */
 interface IngestTransportInterface
 {

@@ -9,11 +9,13 @@ namespace Globetrotters\AiPresenceBundle\Analytics;
  *
  * Mirrors ``ServerLogEvent`` in the Globetrotters server-log producer
  * contract. String
- * fields are clipped at {@see MAX_FIELD_CHARS} locally: the backend clips too
- * and still counts the event, but clipping here is what keeps the buffer's
- * 512KB bound honest — one pathological User-Agent must not be able to eat the
- * whole allowance. The ``signature`` members (contract v7) are the exception,
- * clipped at {@see Signature::MAX_CHARS}: a signed line can reach a few KB.
+ * fields are clipped at the contract's ``fieldChars`` locally ({@see Limits},
+ * {@see MAX_FIELD_CHARS} unless the synced limits say otherwise): the backend
+ * clips too and still counts the event, but clipping here is what keeps the
+ * buffer's byte bound honest — one pathological User-Agent must not be able to
+ * eat the whole allowance. The ``signature`` members (contract v7) are the
+ * exception, clipped at ``signatureChars`` ({@see Signature::MAX_CHARS}): a
+ * signed line can reach a few KB.
  *
  * The buffered line and the wire payload are the same shape on purpose, so the
  * buffer's byte size *is* its wire size and no per-event size estimate has to
@@ -22,7 +24,8 @@ namespace Globetrotters\AiPresenceBundle\Analytics;
 final class Event
 {
     /**
-     * Longest string field the backend keeps before clipping.
+     * Longest string field the backend keeps before clipping: the compiled
+     * ``fieldChars`` ({@see Limits::COMPILED}).
      */
     public const MAX_FIELD_CHARS = 512;
 
@@ -81,11 +84,12 @@ final class Event
         private readonly int $status,
         private readonly int $bytes,
         ?array $signature = null,
+        private readonly int $fieldChars = self::MAX_FIELD_CHARS,
     ) {
         $this->signature = $signature;
-        $this->ua = self::clip($ua);
-        $this->ip = self::clip($ip);
-        $this->referer = self::clip($referer);
+        $this->ua = $this->clip($ua);
+        $this->ip = $this->clip($ip);
+        $this->referer = $this->clip($referer);
     }
 
     /**
@@ -94,23 +98,24 @@ final class Event
      *
      * @param array{agent: string, input: string, value: string, authority: string}|null $signature
      */
-    public static function site(string $id, string $ts, string $path, string $ua, int $status, ?int $bytes, ?bool $verified, ?string $vendor, ?array $signature = null): self
+    public static function site(string $id, string $ts, string $path, string $ua, int $status, ?int $bytes, ?bool $verified, ?string $vendor, ?array $signature = null, int $fieldChars = self::MAX_FIELD_CHARS): self
     {
-        $event = new self($id, $ts, $path, $ua, '', '', $status, $bytes ?? 0, $signature);
+        $event = new self($id, $ts, $path, $ua, '', '', $status, $bytes ?? 0, $signature, $fieldChars);
         $event->site = true;
         $event->siteBytes = $bytes;
         $event->verified = $verified;
-        $event->vendor = true === $verified && null !== $vendor && '' !== $vendor ? self::clip($vendor) : null;
+        $event->vendor = true === $verified && null !== $vendor && '' !== $vendor ? $event->clip($vendor) : null;
 
         return $event;
     }
 
     /**
-     * Rebuild an event from a decoded buffer line.
+     * Rebuild an event from a decoded buffer line, clipped at the limits in
+     * force now: a limit lowered since the line was written applies on send.
      *
      * @param array<string, mixed> $row
      */
-    public static function fromArray(array $row): self
+    public static function fromArray(array $row, int $fieldChars = self::MAX_FIELD_CHARS, int $signatureChars = Signature::MAX_CHARS): self
     {
         if (self::KIND_SITE === ($row['kind'] ?? null)) {
             $bytes = $row['bytes'] ?? null;
@@ -126,7 +131,8 @@ final class Event
                 \is_int($bytes) ? $bytes : null,
                 \is_bool($verified) ? $verified : null,
                 \is_string($vendor) ? $vendor : null,
-                Signature::fromBuffered($row['signature'] ?? null),
+                Signature::fromBuffered($row['signature'] ?? null, $signatureChars),
+                $fieldChars,
             );
         }
 
@@ -139,7 +145,8 @@ final class Event
             self::str($row, 'referer'),
             (int) ($row['status'] ?? 0),
             (int) ($row['bytes'] ?? 0),
-            Signature::fromBuffered($row['signature'] ?? null),
+            Signature::fromBuffered($row['signature'] ?? null, $signatureChars),
+            $fieldChars,
         );
     }
 
@@ -280,10 +287,10 @@ final class Event
         return \is_scalar($value) ? (string) $value : '';
     }
 
-    private static function clip(string $value): string
+    private function clip(string $value): string
     {
-        return \strlen($value) > self::MAX_FIELD_CHARS
-            ? substr($value, 0, self::MAX_FIELD_CHARS)
+        return \strlen($value) > $this->fieldChars
+            ? substr($value, 0, max(1, $this->fieldChars))
             : $value;
     }
 }

@@ -6,7 +6,9 @@ namespace Globetrotters\AiPresenceBundle\Tests\Unit;
 
 use Globetrotters\AiPresenceBundle\Analytics\AiReferrers;
 use Globetrotters\AiPresenceBundle\Analytics\BufferDirectory;
+use Globetrotters\AiPresenceBundle\Analytics\CaptureRules;
 use Globetrotters\AiPresenceBundle\Analytics\PageViewRules;
+use Globetrotters\AiPresenceBundle\Analytics\ProducerInputs;
 use Globetrotters\AiPresenceBundle\Analytics\SiteCapture;
 use Globetrotters\AiPresenceBundle\Serving\Breadcrumb;
 use Globetrotters\AiPresenceBundle\Serving\RobotsFilter;
@@ -94,7 +96,30 @@ final class ApexConformanceVectorsTest extends TestCase
         $request = new Request([], [], [], [], [], $server);
         self::assertSame($requestPath, $request->getPathInfo(), 'the request carries the vector path');
 
-        self::assertSame($expected, SiteCapture::capturedPath($request, new Response('', 200, ['Content-Type' => $contentType])));
+        $response = new Response('', 200, ['Content-Type' => $contentType]);
+        self::assertSame($expected, SiteCapture::capturedPath($request, $response, self::syncedCapture('captureGate')), 'the synced capture member');
+        // The compiled floor is the served list: an install that cannot sync
+        // gates every case alike.
+        self::assertSame($expected, SiteCapture::capturedPath($request, $response), 'the compiled capture rules');
+    }
+
+    #[DataProvider('pageViewBucketCases')]
+    public function testPageViewBucket(string $userAgent, bool $signed, ?string $expected): void
+    {
+        self::assertSame($expected, PageViewRules::bucket($userAgent, $signed, self::syncedCapture('pageViewBucket')), 'the synced capture member');
+        self::assertSame($expected, PageViewRules::bucket($userAgent, $signed), 'the compiled capture rules');
+    }
+
+    public function testTheCompiledCaptureRulesAreTheServedOnes(): void
+    {
+        $served = self::vectors()['captureGate']['capture'];
+        self::assertSame(self::vectors()['pageViewBucket']['capture'], $served);
+        self::assertSame($served['siteBotPattern'], CaptureRules::SITE_BOT_PATTERN);
+        self::assertSame($served['pageViewBotPattern'], CaptureRules::PAGE_VIEW_BOT_PATTERN);
+        self::assertSame($served['aiBrowserPattern'], CaptureRules::AI_BROWSER_PATTERN);
+        self::assertSame($served['assetExtensions'], CaptureRules::ASSET_EXTENSIONS);
+        self::assertSame($served['skippedPrefixes'], CaptureRules::SKIPPED_PREFIXES);
+        self::assertSame($served, CaptureRules::sanitize($served), 'every served entry passes validation');
     }
 
     #[DataProvider('referrerMatchCases')]
@@ -148,6 +173,16 @@ final class ApexConformanceVectorsTest extends TestCase
     }
 
     /**
+     * @return iterable<string, array{string, bool, ?string}>
+     */
+    public static function pageViewBucketCases(): iterable
+    {
+        foreach (self::casesOf('pageViewBucket') as $case) {
+            yield $case['id'] => [$case['userAgent'], $case['signed'], $case['expected']];
+        }
+    }
+
+    /**
      * @return iterable<string, array{string, string, string, string}>
      */
     public static function referrerMatchCases(): iterable
@@ -174,6 +209,25 @@ final class ApexConformanceVectorsTest extends TestCase
     {
         foreach (self::casesOf('robotsMerge') as $case) {
             yield $case['id'] => [$case['existing'], $case['aiAgents'], $case['aiTrain'], $case['agentmap'], $case['expected']];
+        }
+    }
+
+    /**
+     * A section's ``capture`` loaded as a fresh synced member, the way the
+     * ranges fetch stores it, and read back as the gates read it.
+     */
+    private static function syncedCapture(string $section): CaptureRules
+    {
+        $dir = TempDirectory::make('gt-conformance');
+        try {
+            $inputs = new ProducerInputs(new BufferDirectory($dir), new MockClock());
+            self::assertTrue($inputs->store((string) self::vectors()['rangesVersion'], self::vectors()[$section]['capture'], null));
+            $inputs->reset();
+            self::assertFalse($inputs->isStale());
+
+            return $inputs->capture();
+        } finally {
+            TempDirectory::remove($dir);
         }
     }
 

@@ -51,8 +51,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `subdomain_breadcrumb` profile, a refresh after which no presence origin can
   be determined logs one warning with the reason.
 
+- **The capture lists and the reporting limits follow Globetrotters.** The
+  daily ranges fetch now also stores the document's `capture` and `limits`
+  members (producer contract v8) in `buffer_dir/producer-inputs.json`: the
+  site capture bot marker, asset extensions and skipped prefixes, the
+  page-view counter's bot and AI browser patterns, and every number the
+  reporting lane works to (batch and body caps, field and signature lengths,
+  buffer bound, flush interval, the counter's paths per day, body size and age
+  window). A `200` replaces them, a `304` confirms them, a failed fetch keeps
+  them; past 14 days without a confirmed fetch, or on an install that does not
+  report, the compiled values apply, as before. Each value is validated before
+  use: a pattern must be the contract's subset (alternation of lower-case
+  literals, optionally behind a negative lookbehind) and compile, a list keeps
+  its first 128 valid entries, a limit must be a positive integer no more than
+  ten times its compiled value (a byte or character size at least a tenth of
+  it, the flush interval 10 to 60 minutes); anything else keeps its compiled
+  value. The profiler prefixes stay the bundle's own. `gt:status` shows the
+  version, age and flush interval in force. A custom ingest transport can
+  implement `LimitsAwareTransportInterface` to follow the synced body caps.
+- **The page-view counter is rate limited and clipped.** A path takes at most
+  120 views a minute (`pageViewsPerPathPerMinute`); the rest are dropped. A
+  day's count for one row stops at 10,000,000 (`pageViewCount`). Both come
+  from the synced limits when fresh. The rate window is kept in the day's own
+  counter file, under the lock each increment already takes.
+
 ### Changed
 
+- **Site capture skips more static assets.** The compiled list is now the
+  union of this bundle's and the WordPress plugin's: `rss`, `atom`, `tif`,
+  `tiff`, `mov`, `m4a`, `tgz`, `rar` and `7z` join it.
 - **The breadcrumb's Globetrotters host must be unambiguous.** It was read
   from the first `llms.txt` or `schema.json` link in `ai.json`'s
   `relatedFiles`. Every absolute link outside the offloaded files

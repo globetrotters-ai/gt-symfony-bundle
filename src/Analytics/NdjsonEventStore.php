@@ -30,8 +30,10 @@ final class NdjsonEventStore implements EventStoreInterface
 {
     public const FILE = 'events.ndjson';
 
-    public function __construct(private readonly BufferDirectory $directory)
-    {
+    public function __construct(
+        private readonly BufferDirectory $directory,
+        private readonly ?ProducerInputs $inputs = null,
+    ) {
     }
 
     public function append(Event $event): bool
@@ -107,13 +109,14 @@ final class NdjsonEventStore implements EventStoreInterface
             return [];
         }
 
+        $limits = $this->inputs?->limits() ?? Limits::compiled();
         $events = [];
         foreach ($this->read() as $line) {
             $decoded = json_decode($line, true);
             if (!\is_array($decoded)) {
                 continue;
             }
-            $events[] = Event::fromArray($decoded);
+            $events[] = Event::fromArray($decoded, $limits->fieldChars(), $limits->signatureChars());
             if (\count($events) >= $limit) {
                 break;
             }

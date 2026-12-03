@@ -42,20 +42,6 @@ final class PageViewRules
     public const MAX_PATH_LENGTH = 512;
 
     /**
-     * An obvious automated client. Not counted at all: crawlers do not run the
-     * script, so a beacon from one is a replay or a headless render, neither
-     * of which is a human view. ``bot`` not preceded by ``cu``: CUBOT is a
-     * phone maker, and its handsets name themselves in the User-Agent.
-     */
-    public const BOT_PATTERN = '/(?<!cu)bot|crawl|spider|slurp|fetch|python|curl|wget|go-http|headlesschrome|phantomjs|lighthouse|preview/i';
-
-    /**
-     * A browser that says it is driven by an AI assistant (ChatGPT agent,
-     * Comet and similar): counted, in its own bucket.
-     */
-    public const AI_BROWSER_PATTERN = '/chatgpt|oai-|comet|perplexity|claude/i';
-
-    /**
      * The path as the counter stores it, or null when the backend would drop
      * it.
      *
@@ -97,14 +83,22 @@ final class PageViewRules
      * v7) counts as ``ai_browser`` whatever browser it claims to be: an agent
      * that signs, like Meta Muse, sends a stock browser User-Agent.
      * Unverified and coarse, like the pattern; a bot stays uncounted.
+     *
+     * An obvious automated client is not counted at all: crawlers do not run
+     * the script, so a beacon from one is a replay or a headless render,
+     * neither of which is a human view. The bot and AI browser patterns are
+     * $rules' ({@see CaptureRules}): the synced ``capture`` member, or the
+     * compiled floor. Pure, so the conformance vectors (``pageViewBucket``)
+     * run it directly.
      */
-    public static function bucket(string $userAgent, bool $signed = false): ?string
+    public static function bucket(string $userAgent, bool $signed = false, ?CaptureRules $rules = null): ?string
     {
-        if ('' === trim($userAgent) || 1 === preg_match(self::BOT_PATTERN, $userAgent)) {
+        $rules ??= CaptureRules::compiled();
+        if ('' === trim($userAgent) || $rules->isPageViewBot($userAgent)) {
             return null;
         }
 
-        return $signed || 1 === preg_match(self::AI_BROWSER_PATTERN, $userAgent)
+        return $signed || $rules->isAiBrowser($userAgent)
             ? self::BUCKET_AI_BROWSER
             : self::BUCKET_BROWSER;
     }

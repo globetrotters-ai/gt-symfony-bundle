@@ -9,6 +9,7 @@ use Globetrotters\AiPresenceBundle\Analytics\AnalyticsOptions;
 use Globetrotters\AiPresenceBundle\Analytics\BufferDirectory;
 use Globetrotters\AiPresenceBundle\Analytics\PageViewCounter;
 use Globetrotters\AiPresenceBundle\Analytics\PageViewOptions;
+use Globetrotters\AiPresenceBundle\Analytics\ProducerInputs;
 use Globetrotters\AiPresenceBundle\Analytics\VendorRanges;
 use Globetrotters\AiPresenceBundle\Serving\PageViewBeacon;
 use Globetrotters\AiPresenceBundle\Serving\PageViewEndpoint;
@@ -34,6 +35,7 @@ final class PageViewEndpointTest extends TestCase
     private PageViewCounter $counter;
     private AiReferrers $referrers;
     private MockClock $clock;
+    private ?ProducerInputs $inputs = null;
 
     protected function setUp(): void
     {
@@ -412,13 +414,16 @@ final class PageViewEndpointTest extends TestCase
         file_put_contents($this->dir.'/'.VendorRanges::FILE, '{"version":"3f2a9c1e0b7d","fetched_at":'.$this->clock->now()->getTimestamp().',"ranges":[]}');
         OpenRecordingStream::register();
         $recorded = new BufferDirectory(OpenRecordingStream::url($this->dir));
-        $this->counter = new PageViewCounter($recorded);
+        (new ProducerInputs(new BufferDirectory($this->dir), $this->clock))->store('3f2a9c1e0b7d', ['aiBrowserPattern' => 'acmeai'], ['pageViewBodyBytes' => 2048]);
+        $this->inputs = new ProducerInputs($recorded, $this->clock);
+        $this->counter = new PageViewCounter($recorded, $this->inputs, $this->clock);
         $this->referrers = new AiReferrers($recorded, $this->clock);
 
         $this->handle($this->beacon(body: '{"p":"/x"}'));
         $this->handle($this->beacon(body: '{"p":"/x","r":"","u":""}'));
 
         self::assertNotSame([], OpenRecordingStream::$opened, 'the control: the counter file was opened through the recorder');
+        self::assertContains(ProducerInputs::FILE, OpenRecordingStream::$opened, 'the control: the synced inputs were read through the recorder');
         self::assertNotContains(AiReferrers::FILE, OpenRecordingStream::touched());
         self::assertNotContains(VendorRanges::FILE, OpenRecordingStream::touched());
 
@@ -485,6 +490,7 @@ final class PageViewEndpointTest extends TestCase
             $this->counter,
             $this->clock,
             $this->referrers,
+            $this->inputs,
         );
         $event = new RequestEvent(
             $this->createStub(HttpKernelInterface::class),

@@ -22,6 +22,7 @@ use Globetrotters\AiPresenceBundle\Analytics\IngestTransportInterface;
 use Globetrotters\AiPresenceBundle\Analytics\NdjsonEventStore;
 use Globetrotters\AiPresenceBundle\Analytics\PageViewCounter;
 use Globetrotters\AiPresenceBundle\Analytics\PageViewOptions;
+use Globetrotters\AiPresenceBundle\Analytics\ProducerInputs;
 use Globetrotters\AiPresenceBundle\Analytics\ServedVersion;
 use Globetrotters\AiPresenceBundle\Analytics\SiteCapture;
 use Globetrotters\AiPresenceBundle\Analytics\VendorRanges;
@@ -51,8 +52,15 @@ return static function (ContainerConfigurator $container): void {
     $services->set(BufferDirectory::class)
         ->args([param('globetrotters_ai_presence.reporting.buffer_dir')]);
 
+    // The capture lists and limits (producer contract v8), written by the
+    // ranges fetch into their own small file: the request-path readers (site
+    // capture, the beacon) never load the vendor ranges.
+    $services->set(ProducerInputs::class)
+        ->args([service(BufferDirectory::class), service('globetrotters_ai_presence.clock')])
+        ->tag('kernel.reset', ['method' => 'reset']);
+
     $services->set(NdjsonEventStore::class)
-        ->args([service(BufferDirectory::class)]);
+        ->args([service(BufferDirectory::class), service(ProducerInputs::class)]);
 
     $services->alias(EventStoreInterface::class, NdjsonEventStore::class);
 
@@ -60,10 +68,10 @@ return static function (ContainerConfigurator $container): void {
         ->args([service(BufferDirectory::class)]);
 
     $services->set(EventBuffer::class)
-        ->args([service(EventStoreInterface::class), service(DroppedCounter::class)]);
+        ->args([service(EventStoreInterface::class), service(DroppedCounter::class), service(ProducerInputs::class)]);
 
     $services->set(PageViewCounter::class)
-        ->args([service(BufferDirectory::class)]);
+        ->args([service(BufferDirectory::class), service(ProducerInputs::class), service('globetrotters_ai_presence.clock')]);
 
     $services->set(AnalyticsState::class)
         ->args([service('globetrotters_ai_presence.cache_pool')])
@@ -79,6 +87,7 @@ return static function (ContainerConfigurator $container): void {
             service(ClientIpResolver::class),
             service(AnalyticsState::class),
             service('globetrotters_ai_presence.clock'),
+            service(ProducerInputs::class),
         ]);
 
     // Same SSRF-guarded client the pull side uses: the endpoint is a
@@ -110,6 +119,7 @@ return static function (ContainerConfigurator $container): void {
             service('globetrotters_ai_presence.clock'),
             service(AiReferrers::class),
             service(AiUserAgents::class),
+            service(ProducerInputs::class),
         ])
         ->tag('kernel.reset', ['method' => 'reset']);
 
@@ -144,6 +154,7 @@ return static function (ContainerConfigurator $container): void {
             service(ClientIpResolver::class),
             service(VendorRanges::class),
             service('globetrotters_ai_presence.clock'),
+            service(ProducerInputs::class),
         ]);
 
     // Site bot capture (design B). Registered unconditionally and gated at
@@ -153,7 +164,7 @@ return static function (ContainerConfigurator $container): void {
         ->tag('kernel.event_subscriber');
 
     $services->set(FlushGate::class)
-        ->args([service(BufferDirectory::class), service('globetrotters_ai_presence.clock')]);
+        ->args([service(BufferDirectory::class), service('globetrotters_ai_presence.clock'), service(ProducerInputs::class)]);
 
     $services->set(Flusher::class)
         ->args([
@@ -166,6 +177,7 @@ return static function (ContainerConfigurator $container): void {
             service(PageViewCounter::class),
             service(PageViewOptions::class),
             service(CaptureContext::class),
+            service(ProducerInputs::class),
         ]);
 
     $services->set(ArtefactHeaderSubscriber::class)
@@ -204,6 +216,7 @@ return static function (ContainerConfigurator $container): void {
             service(PageViewCounter::class),
             service('globetrotters_ai_presence.clock'),
             service(AiReferrers::class),
+            service(ProducerInputs::class),
         ])
         ->tag('kernel.event_subscriber');
 
