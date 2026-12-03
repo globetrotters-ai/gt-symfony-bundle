@@ -11,6 +11,7 @@ use Globetrotters\AiPresenceBundle\Analytics\ClientIpResolver;
 use Globetrotters\AiPresenceBundle\Analytics\DroppedCounter;
 use Globetrotters\AiPresenceBundle\Analytics\EventBuffer;
 use Globetrotters\AiPresenceBundle\Analytics\NdjsonEventStore;
+use Globetrotters\AiPresenceBundle\Analytics\ProducerInputs;
 use Globetrotters\AiPresenceBundle\Analytics\RangesFetch;
 use Globetrotters\AiPresenceBundle\Analytics\SiteCapture;
 use Globetrotters\AiPresenceBundle\Analytics\VendorRanges;
@@ -140,6 +141,27 @@ final class SiteCaptureTest extends TestCase
         self::assertTrue($payload['verified']);
         self::assertSame('chatgpt', $payload['vendor']);
         self::assertSame('2026-10-15T10:00:00Z', $payload['ts']);
+    }
+
+    public function testTheSyncedCaptureMemberDrivesTheGate(): void
+    {
+        $inputs = new ProducerInputs(new BufferDirectory($this->dir), $this->clock);
+        self::assertTrue($inputs->store('v1', [
+            'siteBotPattern' => 'acmebot',
+            'assetExtensions' => ['acme'],
+            'skippedPrefixes' => ['/private'],
+        ], ['fieldChars' => 10]));
+        $options = $this->options();
+        $capture = new SiteCapture($this->buffer, $options, new ClientIpResolver($options), $this->ranges(), $this->clock, $inputs);
+
+        self::assertFalse($capture->capture($this->request('/visiter', 'GPTBot/1.2 Mozilla/5.0'), $this->html()), 'the compiled marker no longer applies');
+        self::assertFalse($capture->capture($this->request('/private/x', 'AcmeBot/1.0'), $this->html()));
+        self::assertFalse($capture->capture($this->request('/file.ACME', 'AcmeBot/1.0'), $this->html()));
+        self::assertFalse($capture->capture($this->request('/_profiler/abc', 'AcmeBot/1.0'), $this->html()), 'framework prefixes are the bundle\'s own');
+        self::assertTrue($capture->capture($this->request('/app.css', 'Mozilla/5.0 AcmeBot/1.0'), $this->html()), 'the synced list replaces the compiled one');
+        self::assertTrue($capture->capture($this->request('/.well-known/page', 'AcmeBot/1.0'), $this->html()));
+
+        self::assertSame('Mozilla/5.', $this->buffer->claim(1)[0]->ua(), 'clipped at the synced fieldChars');
     }
 
     public function testVerifiedFalseAndNull(): void

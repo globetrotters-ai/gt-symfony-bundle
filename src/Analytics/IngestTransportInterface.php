@@ -14,7 +14,8 @@ namespace Globetrotters\AiPresenceBundle\Analytics;
  *
  * The size caps live here rather than in the flusher because only the transport
  * knows whether a body will actually be compressed, and the backend applies a
- * different wire cap to each case.
+ * different wire cap to each case. The constants are the compiled caps; the
+ * synced ``limits`` ({@see Limits}) replace them when fresh.
  */
 interface IngestTransportInterface
 {
@@ -52,9 +53,11 @@ interface IngestTransportInterface
     public function wireSize(string $json): int;
 
     /**
-     * The backend cap that applies to the wire form this transport produces.
+     * The backend cap that applies to the wire form this transport produces:
+     * $limits' ``compressedBodyBytes`` or ``bodyBytes``, the compiled caps
+     * when null.
      */
-    public function wireCap(): int;
+    public function wireCap(?Limits $limits = null): int;
 
     /**
      * GET the vendor range list (``<endpoint>/ranges``) with the same bearer

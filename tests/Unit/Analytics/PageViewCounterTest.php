@@ -7,9 +7,11 @@ namespace Globetrotters\AiPresenceBundle\Tests\Unit\Analytics;
 use Globetrotters\AiPresenceBundle\Analytics\BufferDirectory;
 use Globetrotters\AiPresenceBundle\Analytics\PageViewCounter;
 use Globetrotters\AiPresenceBundle\Analytics\PageViewRules;
+use Globetrotters\AiPresenceBundle\Analytics\ProducerInputs;
 use Globetrotters\AiPresenceBundle\Tests\Support\TempDirectory;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Clock\MockClock;
 
 final class PageViewCounterTest extends TestCase
 {
@@ -578,5 +580,85 @@ final class PageViewCounterTest extends TestCase
             $this->counter->pending(10),
         );
         self::assertSame(1, $this->counter->remove([$id]));
+    }
+
+    public function testAPathTakesAtMost120ViewsAMinute(): void
+    {
+        $clock = new MockClock('2026-09-26 10:00:00', 'UTC');
+        $counter = new PageViewCounter(new BufferDirectory($this->dir), null, $clock);
+
+        for ($i = 0; $i < 120; ++$i) {
+            self::assertTrue($counter->increment('2026-09-26', '/a', PageViewRules::BUCKET_BROWSER));
+        }
+        self::assertFalse($counter->increment('2026-09-26', '/a', PageViewRules::BUCKET_BROWSER), 'the 121st view this minute');
+        self::assertFalse($counter->increment('2026-09-26', '/a', PageViewRules::BUCKET_AI_BROWSER), 'every bucket shares the path\'s allowance');
+        self::assertTrue($counter->increment('2026-09-26', '/b', PageViewRules::BUCKET_BROWSER), 'another path has its own');
+        self::assertSame(["browser\t/a" => 120, "browser\t/b" => 1], $counter->counts('2026-09-26'));
+
+        $clock->modify('+60 seconds');
+        self::assertTrue($counter->increment('2026-09-26', '/a', PageViewRules::BUCKET_BROWSER), 'a new minute');
+        self::assertSame(121, $counter->counts('2026-09-26')["browser\t/a"]);
+    }
+
+    public function testTheRateWindowNeverReachesASealedRecord(): void
+    {
+        $counter = new PageViewCounter(new BufferDirectory($this->dir), null, new MockClock('2026-09-26 10:00:00', 'UTC'));
+        $counter->increment('2026-09-26', '/a', PageViewRules::BUCKET_BROWSER);
+
+        self::assertStringContainsString(PageViewCounter::RATE_KEY, (string) file_get_contents($this->dir.'/pageviews-2026-09-26.json'));
+        $counter->seal('2026-09-27');
+
+        self::assertSame([['/a', 1]], array_map(static fn (array $record): array => [$record['path'], $record['count']], $counter->pending(10)));
+    }
+
+    public function testTheSyncedLimitsBoundTheCounter(): void
+    {
+        $clock = new MockClock('2026-09-26 10:00:00', 'UTC');
+        $directory = new BufferDirectory($this->dir);
+        $inputs = new ProducerInputs($directory, $clock);
+        self::assertTrue($inputs->store('v1', null, ['pageViewsPerPathPerMinute' => 3, 'pageViewPathsPerDay' => 2, 'pageViewCount' => 4]));
+        $counter = new PageViewCounter($directory, $inputs, $clock);
+
+        $counted = 0;
+        for ($i = 0; $i < 5; ++$i) {
+            $counted += (int) $counter->increment('2026-09-26', '/a', PageViewRules::BUCKET_BROWSER);
+        }
+        self::assertSame(3, $counted, 'the synced rate limit');
+
+        $counter->increment('2026-09-26', '/b', PageViewRules::BUCKET_BROWSER);
+        $counter->increment('2026-09-26', '/c', PageViewRules::BUCKET_BROWSER);
+        self::assertSame(["browser\t/a" => 3, "browser\t/b" => 1, "browser\t(other)" => 1], $counter->counts('2026-09-26'), 'the synced paths-per-day cap');
+
+        for ($minute = 1; $minute <= 3; ++$minute) {
+            $clock->modify('+60 seconds');
+            $counter->increment('2026-09-26', '/a', PageViewRules::BUCKET_BROWSER);
+        }
+        self::assertSame(4, $counter->counts('2026-09-26')["browser\t/a"], 'clipped at the synced pageViewCount');
+    }
+
+    public function testSealingClipsACountPastTheClip(): void
+    {
+        file_put_contents($this->dir.'/pageviews-2026-09-26.json', '{"#gen":7,"browser\t/a":20000000,"browser\t/b":5}');
+
+        $this->counter->seal('2026-09-27');
+
+        self::assertSame(
+            [['/a', 10000000], ['/b', 5]],
+            array_map(static fn (array $record): array => [$record['path'], $record['count']], $this->counter->pending(10)),
+        );
+    }
+
+    public function testTheSyncedAgeWindowPrunes(): void
+    {
+        $clock = new MockClock('2026-09-26 10:00:00', 'UTC');
+        $directory = new BufferDirectory($this->dir);
+        $inputs = new ProducerInputs($directory, $clock);
+        $inputs->store('v1', null, ['pageViewAgeDays' => 2]);
+        file_put_contents($this->dir.'/pageviews-2026-09-23.json', '{"browser\t/a":1}');
+        file_put_contents($this->dir.'/pageviews-2026-09-24.json', '{"browser\t/a":1}');
+
+        self::assertSame(1, (new PageViewCounter($directory, $inputs, $clock))->prune('2026-09-26'));
+        self::assertFileDoesNotExist($this->dir.'/pageviews-2026-09-23.json');
+        self::assertFileExists($this->dir.'/pageviews-2026-09-24.json');
     }
 }

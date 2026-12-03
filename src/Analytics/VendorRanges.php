@@ -41,6 +41,10 @@ use Symfony\Contracts\Service\ResetInterface;
  * document, stored the same way through {@see AiUserAgents} for robots.txt,
  * and under the same rule: a conditional fetch needs all three files at one
  * version (the upgrade from 0.11.x, which stores no registry).
+ *
+ * The producer inputs (``capture`` and ``limits``, contract v8) are the fourth
+ * file, through {@see ProducerInputs}, under the same rule (the upgrade from
+ * 0.13.x, which stores none).
  */
 final class VendorRanges implements ResetInterface
 {
@@ -84,6 +88,7 @@ final class VendorRanges implements ResetInterface
         private readonly ClockInterface $clock,
         private readonly ?AiReferrers $aiReferrers = null,
         private readonly ?AiUserAgents $aiUserAgents = null,
+        private readonly ?ProducerInputs $producerInputs = null,
     ) {
     }
 
@@ -134,7 +139,8 @@ final class VendorRanges implements ResetInterface
     /**
      * One fetch, conditional when every list is stored under one version. On
      * a 200 the new lists replace the old (a document without ``aiReferrers``
-     * or ``aiUserAgents`` stores empty ones); on a 304 all are re-stamped as
+     * or ``aiUserAgents`` stores empty ones, one without ``capture`` or
+     * ``limits`` stores none, so the compiled values apply); on a 304 all are re-stamped as
      * fresh; on anything else all are kept as they are.
      */
     public function refresh(): void
@@ -142,7 +148,8 @@ final class VendorRanges implements ResetInterface
         $current = $this->stored();
         $conditional = null !== $current
             && (null === $this->aiReferrers || $this->aiReferrers->version() === $current['version'])
-            && (null === $this->aiUserAgents || $this->aiUserAgents->version() === $current['version']);
+            && (null === $this->aiUserAgents || $this->aiUserAgents->version() === $current['version'])
+            && (null === $this->producerInputs || $this->producerInputs->version() === $current['version']);
         $result = $this->transport->fetchRanges(
             $this->url(),
             $this->options->ingestToken(),
@@ -160,6 +167,7 @@ final class VendorRanges implements ResetInterface
             if (!$this->write($current)
                 || (null !== $this->aiReferrers && null !== $this->aiReferrers->fetchedAt() && !$this->aiReferrers->restamp())
                 || (null !== $this->aiUserAgents && null !== $this->aiUserAgents->fetchedAt() && !$this->aiUserAgents->restamp())
+                || (null !== $this->producerInputs && null !== $this->producerInputs->fetchedAt() && !$this->producerInputs->restamp())
             ) {
                 $error = self::WRITE_ERROR;
             }
@@ -182,6 +190,11 @@ final class VendorRanges implements ResetInterface
             // versions apart and the next check unconditional.
             if ('' === $error && null !== $this->aiUserAgents
                 && !$this->aiUserAgents->store($parsed['version'], AiUserAgents::parse($decoded['aiUserAgents'] ?? null))
+            ) {
+                $error = self::WRITE_ERROR;
+            }
+            if ('' === $error && null !== $this->producerInputs
+                && !$this->producerInputs->store($parsed['version'], $decoded['capture'] ?? null, $decoded['limits'] ?? null)
             ) {
                 $error = self::WRITE_ERROR;
             }

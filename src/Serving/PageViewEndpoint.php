@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Globetrotters\AiPresenceBundle\Serving;
 
 use Globetrotters\AiPresenceBundle\Analytics\AiReferrers;
+use Globetrotters\AiPresenceBundle\Analytics\Limits;
 use Globetrotters\AiPresenceBundle\Analytics\PageViewCounter;
 use Globetrotters\AiPresenceBundle\Analytics\PageViewOptions;
 use Globetrotters\AiPresenceBundle\Analytics\PageViewRules;
+use Globetrotters\AiPresenceBundle\Analytics\ProducerInputs;
 use Globetrotters\AiPresenceBundle\Analytics\Signature;
 use Symfony\Component\Clock\ClockInterface;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
@@ -31,19 +33,21 @@ use Symfony\Component\HttpKernel\KernelEvents;
  *   sends — counts as absent, and ``Sec-Fetch-Site`` decides next
  *   (``same-origin`` only); without either, the ``Referer`` host. Anything
  *   else is answered and discarded.
- * - Reads a body of at most 1 KB, ``{"p": "<path>", "r": "<host>", "u":
+ * - Reads a body of at most 1 KB (``pageViewBodyBytes``), ``{"p": "<path>", "r": "<host>", "u":
  *   "<utm_source>"}``, and counts the path only if the backend would keep it
  *   ({@see PageViewRules::normalizePath()}). An unpaired surrogate (half an
  *   emoji) in one value costs that value, not the view.
  * - Matches the User-Agent against two coarse patterns and keeps the bucket,
- *   never the string. An obvious bot is not counted at all; a beacon with a
+ *   never the string. The patterns, the body cap and the counter's bounds
+ *   are the synced producer inputs while fresh ({@see ProducerInputs}, a
+ *   small file of their own), the compiled ones otherwise. An obvious bot is not counted at all; a beacon with a
  *   ``Signature-Agent`` header counts as ``ai_browser``.
  * - For a ``browser`` view, matches the referrer host ``r`` and the
  *   ``utm_source`` value ``u`` against the synced AI referrer list
  *   ({@see AiReferrers}) and keeps the platform, never either value: they are
  *   not written to ``buffer_dir``, logged or sent. ``r`` and ``u`` count only
  *   as strings; anything else is ignored and the view counts as ``none``. A
- *   view with neither reads no file, an ``ai_browser`` view is never
+ *   view with neither reads no referrer file, an ``ai_browser`` view is never
  *   attributed (its bucket already says an assistant drove it), and this
  *   class has no way to the vendor ranges at all — the 100 KB list site
  *   capture matches IPs against is never loaded for a page view.
@@ -67,6 +71,7 @@ use Symfony\Component\HttpKernel\KernelEvents;
  */
 final class PageViewEndpoint implements EventSubscriberInterface
 {
+    /** The compiled ``pageViewBodyBytes``; the synced limits replace it when fresh. */
     public const MAX_BODY_BYTES = 1024;
 
     public function __construct(
@@ -74,6 +79,7 @@ final class PageViewEndpoint implements EventSubscriberInterface
         private readonly PageViewCounter $counter,
         private readonly ClockInterface $clock,
         private readonly ?AiReferrers $referrers = null,
+        private readonly ?ProducerInputs $inputs = null,
     ) {
     }
 
@@ -109,12 +115,12 @@ final class PageViewEndpoint implements EventSubscriberInterface
             return;
         }
 
-        $bucket = PageViewRules::bucket((string) $request->headers->get('User-Agent', ''), Signature::isSigned($request));
+        $bucket = PageViewRules::bucket((string) $request->headers->get('User-Agent', ''), Signature::isSigned($request), $this->inputs?->capture());
         if (null === $bucket) {
             return;
         }
 
-        $body = self::body($request);
+        $body = self::body($request, ($this->inputs?->limits() ?? Limits::compiled())->pageViewBodyBytes());
         $path = \is_string($body['p'] ?? null) ? PageViewRules::normalizePath($body['p']) : null;
         if (null === $path) {
             return;
@@ -185,18 +191,18 @@ final class PageViewEndpoint implements EventSubscriberInterface
      *
      * @return array<mixed>
      */
-    private static function body(Request $request): array
+    private static function body(Request $request, int $maxBytes): array
     {
         $length = $request->headers->get('Content-Length');
-        if (null !== $length && (int) $length > self::MAX_BODY_BYTES) {
+        if (null !== $length && (int) $length > $maxBytes) {
             return [];
         }
 
         // Read one byte past the cap rather than the whole body, so an
         // oversize POST without a Content-Length is refused without buffering it.
         $stream = $request->getContent(true);
-        $body = stream_get_contents($stream, self::MAX_BODY_BYTES + 1);
-        if (!\is_string($body) || '' === $body || \strlen($body) > self::MAX_BODY_BYTES) {
+        $body = stream_get_contents($stream, $maxBytes + 1);
+        if (!\is_string($body) || '' === $body || \strlen($body) > $maxBytes) {
             return [];
         }
 

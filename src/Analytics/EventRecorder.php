@@ -29,6 +29,7 @@ final class EventRecorder
         private readonly ClientIpResolver $ipResolver,
         private readonly AnalyticsState $state,
         private readonly ClockInterface $clock,
+        private readonly ?ProducerInputs $inputs = null,
     ) {
     }
 
@@ -64,6 +65,8 @@ final class EventRecorder
 
     public function build(Request $request, string $path, int $status, int $bytes): Event
     {
+        $limits = $this->inputs?->limits() ?? Limits::compiled();
+
         return new Event(
             Uuid::v4(),
             $this->timestamp(),
@@ -73,7 +76,8 @@ final class EventRecorder
             (string) $request->headers->get('Referer', ''),
             $status,
             $bytes,
-            Signature::fromRequest($request),
+            Signature::fromRequest($request, $limits->signatureChars()),
+            $limits->fieldChars(),
         );
     }
 

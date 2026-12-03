@@ -18,6 +18,7 @@ use Globetrotters\AiPresenceBundle\Analytics\IngestResult;
 use Globetrotters\AiPresenceBundle\Analytics\IngestTransportInterface;
 use Globetrotters\AiPresenceBundle\Analytics\NdjsonEventStore;
 use Globetrotters\AiPresenceBundle\Analytics\PageViewOptions;
+use Globetrotters\AiPresenceBundle\Analytics\ProducerInputs;
 use Globetrotters\AiPresenceBundle\Analytics\RangesFetch;
 use Globetrotters\AiPresenceBundle\Analytics\ServedVersion;
 use Globetrotters\AiPresenceBundle\Analytics\VendorRanges;
@@ -69,6 +70,31 @@ final class FlusherSiteEventsTest extends TestCase
     protected function tearDown(): void
     {
         TempDirectory::remove($this->dir);
+    }
+
+    public function testEachKindKeepsToItsOwnSyncedBatchCap(): void
+    {
+        $directory = new BufferDirectory($this->dir);
+        $inputs = new ProducerInputs($directory, $this->clock);
+        self::assertTrue($inputs->store('v1', null, ['eventsPerBatch' => 2, 'siteEventsPerBatch' => 1]));
+        $options = new AnalyticsOptions(true, VendorRangesTest::ENDPOINT, VendorRangesTest::TOKEN, true, false);
+        $flusher = new Flusher($this->buffer, $this->transport, $options, $this->state, new FlushGate($directory, $this->clock, $inputs), $this->clock, inputs: $inputs);
+
+        $this->buffer->append(new Event('a1', '2026-10-15T09:59:00Z', '/llms.txt', 'GPTBot', '', '', 200, 10));
+        $this->buffer->append(Event::site('s1', '2026-10-15T09:59:01Z', '/a', 'GPTBot', 200, 1, null, null));
+        $this->buffer->append(Event::site('s2', '2026-10-15T09:59:02Z', '/b', 'GPTBot', 200, 1, null, null));
+        $this->buffer->append(new Event('a2', '2026-10-15T09:59:03Z', '/llms.txt', 'GPTBot', '', '', 200, 10));
+        $this->buffer->append(new Event('a3', '2026-10-15T09:59:04Z', '/llms.txt', 'GPTBot', '', '', 200, 10));
+
+        self::assertSame(FlushOutcome::Accepted, $flusher->run(AnalyticsState::LANE_COMMAND));
+
+        $batches = array_map(static function (array $sent): array {
+            $envelope = json_decode($sent['json'], true);
+
+            return [array_column($envelope['events'], 'id'), array_column($envelope['siteEvents'] ?? [], 'id')];
+        }, $this->transport->sent);
+        self::assertSame([[['a1'], ['s1']], [['a2', 'a3'], ['s2']]], $batches);
+        self::assertSame(0, $this->buffer->count());
     }
 
     public function testSiteEventsGoOutUnderTheirOwnKeyWithoutAnIp(): void

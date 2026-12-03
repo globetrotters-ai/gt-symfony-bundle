@@ -407,7 +407,7 @@ final class StatusCommand extends Command
             return 'none has run yet';
         }
 
-        $due = $this->gate->isDue() ? 'due now' : 'next in '.max(0, FlushGate::INTERVAL_SECONDS - $this->sinceLastAttempt()).'s';
+        $due = $this->gate->isDue() ? 'due now' : 'next in '.max(0, $this->gate->interval() - $this->sinceLastAttempt()).'s';
 
         return \sprintf('%s (%s)', $lane, $due);
     }

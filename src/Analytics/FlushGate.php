@@ -35,7 +35,17 @@ final class FlushGate
     public function __construct(
         private readonly BufferDirectory $directory,
         private readonly ClockInterface $clock,
+        private readonly ?ProducerInputs $inputs = null,
     ) {
+    }
+
+    /**
+     * The interval in force: the synced ``flushIntervalSeconds`` while fresh,
+     * else {@see INTERVAL_SECONDS}.
+     */
+    public function interval(): int
+    {
+        return ($this->inputs?->limits() ?? Limits::compiled())->flushIntervalSeconds();
     }
 
     public function isDue(): bool
@@ -43,7 +53,7 @@ final class FlushGate
         $last = $this->lastAttemptAt();
 
         return null === $last
-            || ($this->clock->now()->getTimestamp() - $last) >= self::INTERVAL_SECONDS;
+            || ($this->clock->now()->getTimestamp() - $last) >= $this->interval();
     }
 
     /**

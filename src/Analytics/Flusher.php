@@ -36,6 +36,10 @@ use Symfony\Component\Clock\ClockInterface;
  * re-sends the same ids. Today is never sent. None of this depends on agent
  * traffic: a run with no event buffered still carries the page views, which is
  * what makes a page-view-only envelope (``events: []``) possible.
+ *
+ * **The caps are the synced ones.** Batch sizes and body caps come from the
+ * ranges document's ``limits`` while fresh ({@see ProducerInputs}), else from
+ * the compiled {@see Limits}; read once per run, under the lock.
  */
 final class Flusher
 {
@@ -60,8 +64,12 @@ final class Flusher
         private readonly ?PageViewCounter $pageViews = null,
         private readonly ?PageViewOptions $pageViewOptions = null,
         private readonly ?CaptureContext $context = null,
+        private readonly ?ProducerInputs $inputs = null,
     ) {
     }
+
+    /** The limits this run works to, taken once under the lock. */
+    private ?Limits $limits = null;
 
     /**
      * The capture context this run reports, taken once under the lock so every
@@ -102,6 +110,7 @@ final class Flusher
             // Stamped up front, so a failing endpoint still holds every lane to
             // the 15-minute cadence instead of retrying on every request.
             $this->gate->stamp();
+            $this->limits = $this->inputs?->limits() ?? Limits::compiled();
 
             try {
                 $this->sealPageViews();
@@ -147,8 +156,12 @@ final class Flusher
     {
         $this->buffer->prune();
 
-        $claimed = $this->buffer->claim(IngestTransportInterface::MAX_EVENTS_PER_BATCH);
-        $pageViews = $this->pendingPageViews(PageViewCounter::MAX_RECORDS_PER_BATCH);
+        $limits = $this->limits();
+        $claimed = $this->withinKindCaps(
+            $this->buffer->claim($limits->eventsPerBatch() + $limits->siteEventsPerBatch()),
+            $limits,
+        );
+        $pageViews = $this->pendingPageViews($limits->pageViewsPerBatch());
         $dropped = $this->buffer->droppedPending();
 
         if ([] === $claimed && [] === $pageViews) {
@@ -247,6 +260,33 @@ final class Flusher
         return $this->pageViews->pending($limit);
     }
 
+    /**
+     * The longest run of the oldest events that keeps artefact events within
+     * ``eventsPerBatch`` and site events within ``siteEventsPerBatch``: the
+     * two kinds share the buffer but each has its own cap on the wire.
+     *
+     * @param list<Event> $claimed
+     *
+     * @return list<Event>
+     */
+    private function withinKindCaps(array $claimed, Limits $limits): array
+    {
+        $artefacts = 0;
+        $site = 0;
+        foreach ($claimed as $index => $event) {
+            if ($event->isSite() ? ++$site > $limits->siteEventsPerBatch() : ++$artefacts > $limits->eventsPerBatch()) {
+                return \array_slice($claimed, 0, $index);
+            }
+        }
+
+        return $claimed;
+    }
+
+    private function limits(): Limits
+    {
+        return $this->limits ?? $this->inputs?->limits() ?? Limits::compiled();
+    }
+
     private function pageViewsEnabled(): bool
     {
         return null === $this->pageViewOptions || $this->pageViewOptions->isEnabled();
@@ -311,8 +351,8 @@ final class Flusher
         // and this class would read that as acceptance and delete events it
         // never sent.
         return '' !== $json
-            && \strlen($json) <= IngestTransportInterface::MAX_BODY_BYTES
-            && $this->transport->wireSize($json) <= $this->transport->wireCap();
+            && \strlen($json) <= $this->limits()->bodyBytes()
+            && $this->transport->wireSize($json) <= $this->transport->wireCap($this->limits());
     }
 
     /**

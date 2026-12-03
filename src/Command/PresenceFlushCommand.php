@@ -43,7 +43,7 @@ final class PresenceFlushCommand extends Command
 
     protected function configure(): void
     {
-        $this->addOption('force', null, InputOption::VALUE_NONE, 'Flush now, ignoring the 15-minute interval');
+        $this->addOption('force', null, InputOption::VALUE_NONE, 'Flush now, ignoring the flush interval');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
@@ -84,7 +84,7 @@ final class PresenceFlushCommand extends Command
             $io->writeln(\sprintf(
                 'Not due yet — last attempt %ds ago, interval %ds. Use --force to flush now.',
                 $this->sinceLastAttempt(),
-                FlushGate::INTERVAL_SECONDS,
+                $this->gate->interval(),
             ));
 
             return Command::SUCCESS;

@@ -8,7 +8,9 @@ namespace Globetrotters\AiPresenceBundle\Analytics;
  * The bounded local buffer: append events, keep it inside the contract's
  * bounds, and account for what overflow costs.
  *
- * Bounded at 5000 events or 512KB, whichever comes first. On overflow the
+ * Bounded at 5000 events or 512KB, whichever comes first (the compiled
+ * ``bufferEvents`` and ``bufferBytes``; the synced {@see Limits} replace them
+ * when fresh). On overflow the
  * **oldest** events go and the loss is counted, because a gap in the numbers
  * is otherwise indistinguishable from an absence of traffic.
  */
@@ -20,6 +22,7 @@ final class EventBuffer
     public function __construct(
         private readonly EventStoreInterface $store,
         private readonly DroppedCounter $dropped,
+        private readonly ?ProducerInputs $inputs = null,
     ) {
     }
 
@@ -37,8 +40,9 @@ final class EventBuffer
         // a 20-char timestamp, one of the fixed paths, plus the JSON keys), so
         // 5000 events cannot fit inside 512KB and the byte bound always trips
         // first. trim() still enforces both, for the case this reasoning is
-        // wrong.
-        if ($this->store->sizeBytes() > self::MAX_BYTES) {
+        // wrong (synced limits with a tighter event count, say), and every
+        // flush prunes before it claims.
+        if ($this->store->sizeBytes() > $this->limits()->bufferBytes()) {
             $this->prune();
         }
 
@@ -50,7 +54,8 @@ final class EventBuffer
      */
     public function prune(): int
     {
-        $dropped = $this->store->trim(self::MAX_EVENTS, self::MAX_BYTES);
+        $limits = $this->limits();
+        $dropped = $this->store->trim($limits->bufferEvents(), $limits->bufferBytes());
         if ($dropped > 0) {
             $this->dropped->add($dropped);
         }
@@ -123,5 +128,10 @@ final class EventBuffer
     public function isUsable(): bool
     {
         return $this->store->isUsable();
+    }
+
+    private function limits(): Limits
+    {
+        return $this->inputs?->limits() ?? Limits::compiled();
     }
 }

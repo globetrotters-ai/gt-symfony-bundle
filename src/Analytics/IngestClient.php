@@ -146,9 +146,11 @@ final class IngestClient implements IngestTransportInterface
         return \strlen(self::toWire($json));
     }
 
-    public function wireCap(): int
+    public function wireCap(?Limits $limits = null): int
     {
-        return self::gzipAvailable() ? self::MAX_COMPRESSED_BODY_BYTES : self::MAX_BODY_BYTES;
+        $limits ??= Limits::compiled();
+
+        return self::gzipAvailable() ? $limits->compressedBodyBytes() : $limits->bodyBytes();
     }
 
     /**

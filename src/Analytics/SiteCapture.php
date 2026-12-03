@@ -26,25 +26,20 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  * dropped: it is never written to the buffer nor sent. A request carrying a
  * ``Signature-Agent`` header passes the gate whatever its User-Agent, and its
  * Web Bot Auth headers ride the event as received ({@see Signature}).
+ *
+ * The bot marker, the asset extensions and the skipped prefixes are the
+ * synced ``capture`` member when one is fresh ({@see ProducerInputs}), the
+ * compiled {@see CaptureRules} otherwise; the gate is the same either way.
  */
 final class SiteCapture
 {
     /**
-     * A broad bot marker. Matching it, or lacking ``Mozilla/`` altogether,
-     * passes the gate.
+     * Path prefixes that are never site pages and are this bundle's own: the
+     * Symfony profiler and toolbar. Never synced (the contract leaves
+     * framework internals to each producer); the synced or compiled
+     * ``skippedPrefixes`` apply on top.
      */
-    public const UA_PATTERN = '/bot|crawl|spider|slurp|fetch|compatible;|gpt|claude|perplexity|python|curl|wget|go-http|headlesschrome|phantomjs/i';
-
-    /** Path prefixes that are never site pages: the Symfony profiler and toolbar, and well-known files (parity with the WordPress plugin). */
-    public const SKIPPED_PREFIXES = ['/_profiler', '/_wdt', '/.well-known'];
-
-    /** Static asset extensions, never site pages whatever they are served as. */
-    public const ASSET_EXTENSIONS = [
-        'css', 'js', 'mjs', 'map', 'json', 'xml', 'txt', 'csv',
-        'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg', 'ico', 'bmp',
-        'woff', 'woff2', 'ttf', 'otf', 'eot',
-        'mp3', 'mp4', 'webm', 'ogg', 'wav', 'pdf', 'zip', 'gz', 'wasm',
-    ];
+    public const FRAMEWORK_PREFIXES = ['/_profiler', '/_wdt'];
 
     public function __construct(
         private readonly EventBuffer $buffer,
@@ -52,6 +47,7 @@ final class SiteCapture
         private readonly ClientIpResolver $ipResolver,
         private readonly VendorRanges $ranges,
         private readonly ClockInterface $clock,
+        private readonly ?ProducerInputs $inputs = null,
     ) {
     }
 
@@ -59,17 +55,18 @@ final class SiteCapture
      * Whether a User-Agent passes the gate. An empty one lacks a browser
      * token, so it does.
      */
-    public static function isProbableBot(string $userAgent): bool
+    public static function isProbableBot(string $userAgent, ?CaptureRules $rules = null): bool
     {
-        return 1 === preg_match(self::UA_PATTERN, $userAgent) || !str_contains($userAgent, 'Mozilla/');
+        return ($rules ?? CaptureRules::compiled())->isSiteBot($userAgent) || !str_contains($userAgent, 'Mozilla/');
     }
 
     /**
      * Whether a request path can be a site page at all.
      */
-    public static function isPagePath(string $path): bool
+    public static function isPagePath(string $path, ?CaptureRules $rules = null): bool
     {
-        foreach (self::SKIPPED_PREFIXES as $prefix) {
+        $rules ??= CaptureRules::compiled();
+        foreach ([...self::FRAMEWORK_PREFIXES, ...$rules->skippedPrefixes()] as $prefix) {
             if ($path === $prefix || str_starts_with($path, $prefix.'/')) {
                 return false;
             }
@@ -77,14 +74,8 @@ final class SiteCapture
 
         $last = (string) strrchr($path, '/');
         $dot = strrpos($last, '.');
-        if (false !== $dot) {
-            $extension = strtolower(substr($last, $dot + 1));
-            if (\in_array($extension, self::ASSET_EXTENSIONS, true)) {
-                return false;
-            }
-        }
 
-        return true;
+        return false === $dot || !$rules->isAssetExtension(substr($last, $dot + 1));
     }
 
     public static function isHtml(Response $response): bool
@@ -138,7 +129,7 @@ final class SiteCapture
      * path, then a probable bot or a signed request. Pure, so the backend's
      * conformance vectors (``captureGate``) can run it directly.
      */
-    public static function capturedPath(Request $request, Response $response): ?string
+    public static function capturedPath(Request $request, Response $response, ?CaptureRules $rules = null): ?string
     {
         if (!$request->isMethod('GET') && !$request->isMethod('HEAD')) {
             return null;
@@ -147,12 +138,12 @@ final class SiteCapture
             return null;
         }
         $path = self::sitePath($request->getPathInfo());
-        if (null === $path || !self::isPagePath($path)) {
+        if (null === $path || !self::isPagePath($path, $rules)) {
             return null;
         }
         // A signed request (contract v7) passes whatever its User-Agent:
         // Meta Muse signs while sending a stock Chrome one.
-        if (!self::isProbableBot((string) $request->headers->get('User-Agent', '')) && !Signature::isSigned($request)) {
+        if (!self::isProbableBot((string) $request->headers->get('User-Agent', ''), $rules) && !Signature::isSigned($request)) {
             return null;
         }
 
@@ -170,7 +161,7 @@ final class SiteCapture
             if (!$this->options->isSiteCaptureEnabled()) {
                 return false;
             }
-            $path = self::capturedPath($request, $response);
+            $path = self::capturedPath($request, $response, $this->inputs?->capture());
             if (null === $path) {
                 return false;
             }
@@ -181,6 +172,7 @@ final class SiteCapture
 
             // The IP lives in this local only: matched, then forgotten.
             $match = $this->ranges->verify($this->ipResolver->resolve($request));
+            $limits = $this->inputs?->limits() ?? Limits::compiled();
 
             return $this->buffer->append(Event::site(
                 Uuid::v4(),
@@ -191,7 +183,8 @@ final class SiteCapture
                 self::bytes($request, $response),
                 $match['verified'],
                 $match['vendor'],
-                Signature::fromRequest($request),
+                Signature::fromRequest($request, $limits->signatureChars()),
+                $limits->fieldChars(),
             ));
         } catch (\Throwable) {
             return false;
