@@ -334,6 +334,72 @@ final class ArtefactSyncServedSetTest extends TestCase
         self::assertNull($this->cache->get('feeds/events.json'));
     }
 
+    /**
+     * A marker at the 64-file cap, then one that rotates a file out: the kept
+     * file makes 65 in the stored set, which must still read back as stored.
+     */
+    public function testAKeptFileOverTheCapStillReadsBackAsStored(): void
+    {
+        $this->serveBodies();
+        $files = ['llms.txt' => 'text/plain; charset=utf-8'];
+        for ($i = 1; \count($files) < ServedSet::MAX_ENTRIES; ++$i) {
+            $files['custom/f'.$i.'.txt'] = 'text/plain';
+            $this->fetcher->on('/custom/f'.$i.'.txt', FetchResult::http(200, 'f'.$i));
+        }
+        $this->serveMarker(['served' => self::served($files)]);
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        unset($files['custom/f1.txt']);
+        $files['custom/new.txt'] = 'text/plain';
+        $this->fetcher->on('/custom/new.txt', FetchResult::http(200, 'new'));
+        $this->serveMarker(['served' => self::served($files)]);
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        self::assertCount(ServedSet::MAX_ENTRIES + 1, $this->cache->served()->files());
+        $this->cache->reset();
+        self::assertCount(ServedSet::MAX_ENTRIES + 1, $this->cache->served()->files(), 'read back from the manifest');
+        self::assertSame('text/plain new', $this->serve('/custom/new.txt'));
+        self::assertSame('text/plain f1', $this->serve('/custom/f1.txt'));
+    }
+
+    /**
+     * A file kept until a 404 yields to a route the app has gained since, as a
+     * listed one does.
+     */
+    public function testAKeptFileYieldsToANewAppRoute(): void
+    {
+        $this->serveBodies();
+        $this->fetcher->on('/about', FetchResult::http(200, 'about us'));
+        $this->serveMarker(['served' => self::served(['llms.txt' => 'text/plain; charset=utf-8', 'about' => 'text/plain'])]);
+        self::assertTrue($this->sync()->run()->isSuccess());
+        self::assertNotNull($this->cache->get('about'));
+
+        $routes = new RouteCollection();
+        $routes->add('about', new Route('/about'));
+        $this->serveMarker(['served' => self::served(['llms.txt' => 'text/plain; charset=utf-8'])]);
+        $this->fetcher->requested = [];
+
+        self::assertTrue($this->sync('full_apex', new HostRoutes(new UrlMatcher($routes, new RequestContext())))->run()->isSuccess());
+
+        self::assertNotContains('about', $this->requested(), 'not even re-fetched');
+        self::assertNull($this->cache->get('about'));
+        self::assertSame(['llms.txt'], $this->cache->served()->paths());
+    }
+
+    public function testAMarkerLinkRelToTheVersionMarkerIsNeverEmitted(): void
+    {
+        $this->serveBodies();
+        $served = self::served(['llms.txt' => 'text/plain; charset=utf-8']);
+        $served['linkRels'][] = ['path' => ContentTypes::VERSION_MARKER, 'rel' => 'version'];
+        $this->serveMarker(['served' => $served]);
+
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        $value = (new LinkHeader($this->cache, $this->options))->value();
+        self::assertStringNotContainsString('globetrotters-apex-version', $value);
+        self::assertStringContainsString('</llms.txt>; rel="service-doc"', $value);
+    }
+
     public function testAFileTheSetLeavesOutKeepsServingUntilTheOriginAnswers404(): void
     {
         // A first pull under the compiled tables caches AGENTS.md.

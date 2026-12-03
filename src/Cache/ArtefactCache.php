@@ -128,7 +128,7 @@ final class ArtefactCache implements ResetInterface
      */
     public function served(): ServedSet
     {
-        return $this->served ??= ServedSet::fromMarker($this->manifest()['served'] ?? null) ?? ServedSet::compiled();
+        return $this->served ??= ServedSet::fromStored($this->manifest()['served'] ?? null) ?? ServedSet::compiled();
     }
 
     public function version(): string

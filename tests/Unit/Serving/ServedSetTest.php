@@ -276,6 +276,36 @@ final class ServedSetTest extends TestCase
         self::assertTrue(ServedSet::isContentType('text/plain;charset="utf-8"; format=flowed'));
     }
 
+    public function testALinkRelNeverNamesAReservedPathButTheApiCatalog(): void
+    {
+        $served = self::served();
+        $served['linkRels'][] = ['path' => ContentTypes::VERSION_MARKER, 'rel' => 'version'];
+        $served['linkRels'][] = ['path' => 'robots.txt', 'rel' => 'robots'];
+        $served['linkRels'][] = ['path' => '_profiler/latest', 'rel' => 'debug'];
+
+        self::assertSame(
+            [['.well-known/api-catalog', 'api-catalog'], ['llms.txt', 'service-doc']],
+            ServedSet::fromMarker($served)?->linkRels(),
+        );
+    }
+
+    /**
+     * The stored set is the marker's plus the files kept until a 404, which can
+     * run past the cap a marker is held to; reading it back must not drop to
+     * the compiled tables.
+     */
+    public function testAStoredSetMayExceedTheMarkerCap(): void
+    {
+        $marker = self::withEntries('files', ServedSet::MAX_ENTRIES);
+        $set = ServedSet::fromMarker($marker)?->withKept(['kept.txt' => 'text/plain'], []);
+        self::assertNotNull($set);
+        self::assertCount(ServedSet::MAX_ENTRIES + 1, $set->files());
+
+        self::assertNull(ServedSet::fromMarker($set->toArray()), 'a marker this size is still refused');
+        self::assertEquals($set, ServedSet::fromStored($set->toArray()));
+        self::assertNull(ServedSet::fromStored(['schemaVersion' => 2] + $set->toArray()), 'every other rule still holds');
+    }
+
     public function testAnAliasIsKeptOnlyForAServedTarget(): void
     {
         $served = self::served();

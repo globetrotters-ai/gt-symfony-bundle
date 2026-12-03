@@ -311,6 +311,11 @@ final class ArtefactSync
             if (isset($listed[$path]) || !ServedSet::isServablePath($path)) {
                 continue;
             }
+            // A route the app has gained since wins over keep-until-404, as it
+            // does over a path the marker lists (see servedSet()).
+            if (!ServedSet::isCompiledPath($path) && ($this->routes?->claims($path) ?? false)) {
+                continue;
+            }
             $cached = $this->cache->get($path);
             if (null === $cached) {
                 continue;

@@ -124,6 +124,24 @@ final class ServedSet
      */
     public static function fromMarker(mixed $served): ?self
     {
+        return self::parse($served, true);
+    }
+
+    /**
+     * Read back a set the refresh stored in the cache manifest.
+     *
+     * The same rules as {@see self::fromMarker()} except the entry cap: the
+     * stored set is the marker's plus the files kept until a 404
+     * ({@see self::withKept()}), which can legitimately run past it. Every
+     * entry was validated on the way in and is validated again here.
+     */
+    public static function fromStored(mixed $served): ?self
+    {
+        return self::parse($served, false);
+    }
+
+    private static function parse(mixed $served, bool $capped): ?self
+    {
         if (!\is_array($served) || self::SCHEMA_VERSION !== ($served['schemaVersion'] ?? null)) {
             return null;
         }
@@ -135,7 +153,7 @@ final class ServedSet
             || !self::isListOf($catalogRels, ['path', 'rel', 'type'])) {
             return null;
         }
-        foreach ([$files, $aliases, $linkRels, $catalogRels] as $member) {
+        foreach ($capped ? [$files, $aliases, $linkRels, $catalogRels] : [] as $member) {
             if (\count($member) > self::MAX_ENTRIES) {
                 return null;
             }
@@ -169,7 +187,9 @@ final class ServedSet
             \assert(\is_array($entry));
             [$path, $rel] = [$entry['path'], $entry['rel']];
             \assert(\is_string($path) && \is_string($rel));
-            if (self::isPath($path) && self::isToken($rel)) {
+            // A file this install could serve, or the API catalog it renders:
+            // never the marker or another reserved path.
+            if ((ApiCatalog::PATH === $path || self::isServablePath($path)) && self::isToken($rel)) {
                 $keptLinkRels[] = [$path, $rel];
             }
         }
