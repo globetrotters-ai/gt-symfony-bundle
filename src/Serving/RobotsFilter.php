@@ -100,7 +100,8 @@ final class RobotsFilter implements EventSubscriberInterface
      *
      * Frozen at the backend registry's 26 names of October 2026 and **no longer
      * updated per crawler** — a new crawler reaches installs through the
-     * ranges document instead. `tests/Fixtures/robots-ai-user-agent-groups.txt`
+     * ranges document instead. The backend's conformance vector
+     * `robotsMerge.no_robots_txt_ai_train` (`tests/Fixtures/apex-conformance-vectors.json`)
      * pins this fallback, names, order and vendor casing.
      */
     private const AI_BOTS = [
@@ -361,8 +362,8 @@ final class RobotsFilter implements EventSubscriberInterface
      * The block genuinely *ends* with a blank line so a caller can append a
      * `Sitemap:` (or anything else) straight onto it without running the last
      * group into it. With ``$aiTrain`` this is byte-for-byte the named-group
-     * half of what the backend emits — see
-     * `tests/Fixtures/robots-ai-user-agent-groups.txt`.
+     * half of what the backend emits — see the conformance vector
+     * `robotsMerge.no_robots_txt_ai_train`.
      *
      * @param list<string> $agents
      */

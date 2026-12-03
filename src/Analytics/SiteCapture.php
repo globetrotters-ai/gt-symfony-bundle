@@ -114,6 +114,33 @@ final class SiteCapture
     }
 
     /**
+     * The request side of the gate: the path a site event would carry, or
+     * null when the request is not captured. Method, HTML response, page
+     * path, then a probable bot or a signed request. Pure, so the backend's
+     * conformance vectors (``captureGate``) can run it directly.
+     */
+    public static function capturedPath(Request $request, Response $response): ?string
+    {
+        if (!$request->isMethod('GET') && !$request->isMethod('HEAD')) {
+            return null;
+        }
+        if (!self::isHtml($response)) {
+            return null;
+        }
+        $path = PageViewRules::normalizePath($request->getPathInfo());
+        if (null === $path || !self::isPagePath($path)) {
+            return null;
+        }
+        // A signed request (contract v7) passes whatever its User-Agent:
+        // Meta Muse signs while sending a stock Chrome one.
+        if (!self::isProbableBot((string) $request->headers->get('User-Agent', '')) && !Signature::isSigned($request)) {
+            return null;
+        }
+
+        return $path;
+    }
+
+    /**
      * Capture one request that has already passed the routing-level checks
      * (main request, not one of ours). Applies the rest of the gate. Never
      * throws.
@@ -124,22 +151,11 @@ final class SiteCapture
             if (!$this->options->isSiteCaptureEnabled()) {
                 return false;
             }
-            if (!$request->isMethod('GET') && !$request->isMethod('HEAD')) {
-                return false;
-            }
-            if (!self::isHtml($response)) {
-                return false;
-            }
-            $path = PageViewRules::normalizePath($request->getPathInfo());
-            if (null === $path || !self::isPagePath($path)) {
+            $path = self::capturedPath($request, $response);
+            if (null === $path) {
                 return false;
             }
             $userAgent = (string) $request->headers->get('User-Agent', '');
-            // A signed request (contract v7) passes whatever its User-Agent:
-            // Meta Muse signs while sending a stock Chrome one.
-            if (!self::isProbableBot($userAgent) && !Signature::isSigned($request)) {
-                return false;
-            }
             if (!$this->buffer->isUsable()) {
                 return false;
             }

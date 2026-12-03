@@ -36,9 +36,13 @@ namespace Globetrotters\AiPresenceBundle\Serving;
  *   host we publish to. Reading it would point the breadcrumb back at the apex
  *   it is emitted from.
  *
- * Only ``llms.txt`` and ``schema.json`` are consulted. The other two entries
- * (``llms-full.txt``, ``content.md``) are the offload pair, which on a bundle
- * built for a minimal-footprint profile legitimately point at a different host.
+ * Every absolute http(s) link outside the offloaded set votes, and they must
+ * all name the same origin: a disagreement yields '' (no breadcrumb) rather
+ * than a guess, since a wrong host would be published on the customer's pages.
+ * The offloaded files ({@see self::OFFLOADED}) legitimately point at a
+ * different host on a minimal-footprint bundle, so they never vote. The
+ * backend's rule (conformance vectors, ``presenceOrigin``), and the WordPress
+ * plugin's ``Sync\PresenceOrigin``.
  */
 final class Breadcrumb
 {
@@ -52,10 +56,20 @@ final class Breadcrumb
     public const MARKER = '<!-- Globetrotters — AI presence -->';
 
     /**
-     * Artefacts whose published URL always sits on the canonical origin, in
-     * preference order. Never the offloaded pair.
+     * Bundle files the minimal-footprint profiles hand to the Globetrotters
+     * copy by absolute URL, so they may sit on another origin than their
+     * siblings and never vote. Mirrors the backend's offload list. An offload
+     * list rather than a keep-list: a file nobody classified counts as
+     * evidence instead of being quietly ignored.
      */
-    private const ORIGIN_SOURCES = ['llms.txt', 'schema.json'];
+    private const OFFLOADED = [
+        'llms-full.txt',
+        'content.md',
+        'index.html',
+        'ai/index.md',
+        'ai/destination.md',
+        'schema/url-map.json',
+    ];
 
     private const DEFAULT_ANCHOR_TEXT = 'Our AI presence';
 
@@ -68,24 +82,23 @@ final class Breadcrumb
      */
     public static function originFrom(?string $aiJson): string
     {
-        $links = self::relatedFiles($aiJson);
-        if ([] === $links) {
-            return '';
-        }
-
-        foreach (self::ORIGIN_SOURCES as $name) {
-            foreach ($links as $url) {
-                if (!str_ends_with(self::pathOf($url), '/'.$name)) {
-                    continue;
-                }
-                $origin = self::originOf($url);
-                if ('' !== $origin) {
-                    return $origin;
-                }
+        $origin = '';
+        foreach (self::relatedFiles($aiJson) as $url) {
+            if (\in_array(ltrim(self::pathOf($url), '/'), self::OFFLOADED, true)) {
+                continue;
+            }
+            $candidate = self::originOf($url);
+            if ('' === $candidate) {
+                continue;
+            }
+            if ('' === $origin) {
+                $origin = $candidate;
+            } elseif ($origin !== $candidate) {
+                return '';
             }
         }
 
-        return '';
+        return $origin;
     }
 
     /**
