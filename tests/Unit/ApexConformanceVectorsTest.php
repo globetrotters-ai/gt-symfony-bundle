@@ -9,7 +9,6 @@ use Globetrotters\AiPresenceBundle\Analytics\BufferDirectory;
 use Globetrotters\AiPresenceBundle\Analytics\PageViewRules;
 use Globetrotters\AiPresenceBundle\Analytics\SiteCapture;
 use Globetrotters\AiPresenceBundle\Serving\Breadcrumb;
-use Globetrotters\AiPresenceBundle\Serving\ContentTypes;
 use Globetrotters\AiPresenceBundle\Serving\RobotsFilter;
 use Globetrotters\AiPresenceBundle\Settings\RobotsOptions;
 use Globetrotters\AiPresenceBundle\Tests\Support\TempDirectory;
@@ -41,8 +40,10 @@ final class ApexConformanceVectorsTest extends TestCase
         static $vectors = null;
         if (null === $vectors) {
             $vectors = json_decode((string) file_get_contents(self::FIXTURE), true, 512, \JSON_THROW_ON_ERROR);
+            if (!\is_array($vectors)) {
+                throw new \LogicException('The conformance vectors are not a JSON object.');
+            }
         }
-        \assert(\is_array($vectors));
 
         return $vectors;
     }
@@ -71,8 +72,16 @@ final class ApexConformanceVectorsTest extends TestCase
     #[DataProvider('pathNormalisationCases')]
     public function testPathNormalisation(string $input, ?string $pageView, ?string $siteEvent): void
     {
-        self::assertSame($pageView, self::pageViewPath($input), 'pageView');
-        self::assertSame($siteEvent, self::siteEventPath($input), 'siteEvent');
+        if (PageViewRules::OTHER_PATH === $input) {
+            // The overflow row is a literal the counter writes itself, never a
+            // path a client can send: the vector's literal must be the
+            // bundle's, and the beacon path rule must refuse it.
+            self::assertSame(PageViewRules::OTHER_PATH, $pageView, 'pageView');
+            self::assertNull(PageViewRules::normalizePath($input), 'a client cannot send the overflow row');
+        } else {
+            self::assertSame($pageView, PageViewRules::normalizePath($input), 'pageView');
+        }
+        self::assertSame($siteEvent, SiteCapture::sitePath($input), 'siteEvent');
     }
 
     #[DataProvider('captureGateCases')]
@@ -97,12 +106,7 @@ final class ApexConformanceVectorsTest extends TestCase
             $list = AiReferrers::parse(self::vectors()['referrerMatch']['aiReferrers']);
             self::assertTrue($referrers->store((string) self::vectors()['rangesVersion'], $list['hosts'], $list['utmSources'], $list['searchHosts']));
 
-            // As the page-view endpoint does: only a browser view is matched.
-            $platform = PageViewRules::BUCKET_BROWSER === $bucket
-                ? $referrers->match($referrerHost, $utmSource)
-                : PageViewRules::PLATFORM_NONE;
-
-            self::assertSame($expected, $platform);
+            self::assertSame($expected, $referrers->matchView($bucket, $referrerHost, $utmSource));
         } finally {
             TempDirectory::remove($dir);
         }
@@ -174,36 +178,15 @@ final class ApexConformanceVectorsTest extends TestCase
     }
 
     /**
-     * The path of a page-view record: what the beacon sent, normalised, or
-     * the overflow row the counter writes itself once a day is full.
-     */
-    private static function pageViewPath(string $input): ?string
-    {
-        return PageViewRules::OTHER_PATH === $input ? $input : PageViewRules::normalizePath($input);
-    }
-
-    /**
-     * The path of a site event: normalised, and never the overflow row or a
-     * path this bundle serves an artefact at (its aliases included).
-     */
-    private static function siteEventPath(string $input): ?string
-    {
-        $path = PageViewRules::normalizePath($input);
-        if (null === $path || ContentTypes::has(ContentTypes::resolve(ltrim($path, '/')))) {
-            return null;
-        }
-
-        return $path;
-    }
-
-    /**
      * @return list<array<string, mixed>>
      */
     private static function casesOf(string $section): array
     {
         $cases = self::vectors()[$section]['cases'] ?? null;
-        \assert(\is_array($cases));
+        if (!\is_array($cases)) {
+            throw new \LogicException(\sprintf('No %s section in the conformance vectors.', $section));
+        }
 
-        return $cases;
+        return array_values($cases);
     }
 }

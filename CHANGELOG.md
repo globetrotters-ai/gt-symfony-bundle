@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The breadcrumb's Globetrotters host must be unambiguous.** It was read
+  from the first `llms.txt` or `schema.json` link in `ai.json`'s
+  `relatedFiles`. Every absolute link outside the offloaded files
+  (`llms-full.txt`, `content.md` and the other minimal-footprint files) must
+  now name the same host; when they disagree, no breadcrumb is emitted rather
+  than a guessed one. The backend's rule and the WordPress plugin's.
+
+### Fixed
+
+- **An artefact path is never captured as a site page.** A served artefact
+  was already left out of site capture, but one the bundle had not cached,
+  which the application then answered with HTML (`/AGENTS.md`, say), was
+  sent as a site event that the backend drops. It is now skipped, as the
+  WordPress plugin does. The match is exact: `/Llms.txt` is still a page.
+
 ## [0.13.0] - 2026-10-31
 
 ### Added

@@ -115,6 +115,24 @@ final class SiteCapture
     }
 
     /**
+     * The path a site event may carry, or null when the backend would drop
+     * it: the page-view path rules ({@see PageViewRules::normalizePath()}),
+     * then never a path this bundle serves an artefact at, aliases included.
+     * That holds even when no cached copy was served and the app answered
+     * it. Exact and case-sensitive, as the backend matches (``/Llms.txt`` is
+     * a page). Parity with the WordPress plugin.
+     */
+    public static function sitePath(string $path): ?string
+    {
+        $normalized = PageViewRules::normalizePath($path);
+        if (null === $normalized || ContentTypes::has(ContentTypes::resolve(ltrim($normalized, '/')))) {
+            return null;
+        }
+
+        return $normalized;
+    }
+
+    /**
      * The request side of the gate: the path a site event would carry, or
      * null when the request is not captured. Method, HTML response, page
      * path, then a probable bot or a signed request. Pure, so the backend's
@@ -128,15 +146,8 @@ final class SiteCapture
         if (!self::isHtml($response)) {
             return null;
         }
-        $path = PageViewRules::normalizePath($request->getPathInfo());
+        $path = self::sitePath($request->getPathInfo());
         if (null === $path || !self::isPagePath($path)) {
-            return null;
-        }
-        // An artefact path is never a site page, even when no cached copy was
-        // served and the app answered it: the backend drops it at ingest.
-        // Exact and case-sensitive, as the backend matches (``/Llms.txt`` is
-        // a page). Parity with the WordPress plugin.
-        if (ContentTypes::has(ContentTypes::resolve(ltrim($path, '/')))) {
             return null;
         }
         // A signed request (contract v7) passes whatever its User-Agent:
