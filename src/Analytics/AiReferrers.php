@@ -107,6 +107,20 @@ final class AiReferrers implements ResetInterface
     }
 
     /**
+     * The platform a counted view is stored under: {@see self::match()} for a
+     * ``browser`` view, and ``none`` for any other bucket without a lookup.
+     * An ``ai_browser`` view already says an assistant drove it.
+     */
+    public function matchView(string $bucket, string $referrerHost, string $utmSource): string
+    {
+        if (PageViewRules::BUCKET_BROWSER !== $bucket) {
+            return PageViewRules::PLATFORM_NONE;
+        }
+
+        return $this->match($referrerHost, $utmSource);
+    }
+
+    /**
      * Replace the stored list with a freshly fetched one, stamped now. False
      * when it could not be written; the previous list is then left as it was.
      *

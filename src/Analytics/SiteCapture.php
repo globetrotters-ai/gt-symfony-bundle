@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Globetrotters\AiPresenceBundle\Analytics;
 
+use Globetrotters\AiPresenceBundle\Serving\ContentTypes;
 use Symfony\Component\Clock\ClockInterface;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -114,6 +115,51 @@ final class SiteCapture
     }
 
     /**
+     * The path a site event may carry, or null when the backend would drop
+     * it: the page-view path rules ({@see PageViewRules::normalizePath()}),
+     * then never a path this bundle serves an artefact at, aliases included.
+     * That holds even when no cached copy was served and the app answered
+     * it. Exact and case-sensitive, as the backend matches (``/Llms.txt`` is
+     * a page). Parity with the WordPress plugin.
+     */
+    public static function sitePath(string $path): ?string
+    {
+        $normalized = PageViewRules::normalizePath($path);
+        if (null === $normalized || ContentTypes::has(ContentTypes::resolve(ltrim($normalized, '/')))) {
+            return null;
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * The request side of the gate: the path a site event would carry, or
+     * null when the request is not captured. Method, HTML response, page
+     * path, then a probable bot or a signed request. Pure, so the backend's
+     * conformance vectors (``captureGate``) can run it directly.
+     */
+    public static function capturedPath(Request $request, Response $response): ?string
+    {
+        if (!$request->isMethod('GET') && !$request->isMethod('HEAD')) {
+            return null;
+        }
+        if (!self::isHtml($response)) {
+            return null;
+        }
+        $path = self::sitePath($request->getPathInfo());
+        if (null === $path || !self::isPagePath($path)) {
+            return null;
+        }
+        // A signed request (contract v7) passes whatever its User-Agent:
+        // Meta Muse signs while sending a stock Chrome one.
+        if (!self::isProbableBot((string) $request->headers->get('User-Agent', '')) && !Signature::isSigned($request)) {
+            return null;
+        }
+
+        return $path;
+    }
+
+    /**
      * Capture one request that has already passed the routing-level checks
      * (main request, not one of ours). Applies the rest of the gate. Never
      * throws.
@@ -124,22 +170,11 @@ final class SiteCapture
             if (!$this->options->isSiteCaptureEnabled()) {
                 return false;
             }
-            if (!$request->isMethod('GET') && !$request->isMethod('HEAD')) {
-                return false;
-            }
-            if (!self::isHtml($response)) {
-                return false;
-            }
-            $path = PageViewRules::normalizePath($request->getPathInfo());
-            if (null === $path || !self::isPagePath($path)) {
+            $path = self::capturedPath($request, $response);
+            if (null === $path) {
                 return false;
             }
             $userAgent = (string) $request->headers->get('User-Agent', '');
-            // A signed request (contract v7) passes whatever its User-Agent:
-            // Meta Muse signs while sending a stock Chrome one.
-            if (!self::isProbableBot($userAgent) && !Signature::isSigned($request)) {
-                return false;
-            }
             if (!$this->buffer->isUsable()) {
                 return false;
             }

@@ -132,11 +132,12 @@ final class PageViewEndpoint implements EventSubscriberInterface
      */
     private function platform(string $bucket, array $body): string
     {
-        if (null === $this->referrers || PageViewRules::BUCKET_BROWSER !== $bucket) {
+        if (null === $this->referrers) {
             return PageViewRules::PLATFORM_NONE;
         }
 
-        return $this->referrers->match(
+        return $this->referrers->matchView(
+            $bucket,
             \is_string($body['r'] ?? null) ? $body['r'] : '',
             \is_string($body['u'] ?? null) ? $body['u'] : '',
         );
