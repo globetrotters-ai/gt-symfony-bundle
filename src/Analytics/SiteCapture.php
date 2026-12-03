@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Globetrotters\AiPresenceBundle\Analytics;
 
+use Globetrotters\AiPresenceBundle\Serving\ContentTypes;
 use Symfony\Component\Clock\ClockInterface;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -129,6 +130,13 @@ final class SiteCapture
         }
         $path = PageViewRules::normalizePath($request->getPathInfo());
         if (null === $path || !self::isPagePath($path)) {
+            return null;
+        }
+        // An artefact path is never a site page, even when no cached copy was
+        // served and the app answered it: the backend drops it at ingest.
+        // Exact and case-sensitive, as the backend matches (``/Llms.txt`` is
+        // a page). Parity with the WordPress plugin.
+        if (ContentTypes::has(ContentTypes::resolve(ltrim($path, '/')))) {
             return null;
         }
         // A signed request (contract v7) passes whatever its User-Agent:
