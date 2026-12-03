@@ -56,6 +56,19 @@ final class ServedSet
     private const RESERVED_PREFIXES = ['.well-known/globetrotters/'];
 
     /**
+     * The only media types a marker may name, besides ``application/*+json``.
+     * ``website_url`` is untrusted input and these files are served from the
+     * customer's own origin, where HTML, XML, SVG or script would run.
+     */
+    private const INERT_TYPES = ['text/plain', 'text/markdown', 'application/json'];
+
+    /**
+     * A member with more entries than this makes the whole ``served`` member
+     * ignored.
+     */
+    public const MAX_ENTRIES = 64;
+
+    /**
      * @param array<string, string>               $files       path → Content-Type, served order
      * @param array<string, string>               $aliases     alias → served path
      * @param list<array{string, string}>         $linkRels    [path, rel], header order
@@ -101,8 +114,10 @@ final class ServedSet
      * and the caller keeps {@see self::compiled()}.
      *
      * Unusable: not an object, a ``schemaVersion`` other than 1, a member
-     * missing or of the wrong kind, or no file left to serve. An entry whose
-     * path or Content-Type is malformed, or whose path is reserved, is dropped
+     * missing or of the wrong kind, a member over {@see self::MAX_ENTRIES}
+     * entries, or no file left to serve. An entry whose path or Content-Type
+     * is malformed, whose media type is not inert, or whose path is reserved,
+     * is dropped
      * and the rest kept; so is an alias whose target is not a served file.
      */
     public static function fromMarker(mixed $served): ?self
@@ -117,6 +132,11 @@ final class ServedSet
         if (!\is_array($files) || !\is_array($aliases) || !self::isListOf($linkRels, ['path', 'rel'])
             || !self::isListOf($catalogRels, ['path', 'rel', 'type'])) {
             return null;
+        }
+        foreach ([$files, $aliases, $linkRels, $catalogRels] as $member) {
+            if (\count($member) > self::MAX_ENTRIES) {
+                return null;
+            }
         }
         // json_decode() reads an empty object as []: a list is fine only empty.
         if ((array_is_list($files) && [] !== $files) || (array_is_list($aliases) && [] !== $aliases)) {
@@ -300,9 +320,20 @@ final class ServedSet
         return true;
     }
 
+    /**
+     * A well-formed Content-Type of an inert media type: ``text/plain``,
+     * ``text/markdown``, ``application/json`` or ``application/*+json``, with
+     * any parameters.
+     */
     public static function isContentType(string $type): bool
     {
-        return 1 === preg_match(self::CONTENT_TYPE_PATTERN, $type);
+        if (1 !== preg_match(self::CONTENT_TYPE_PATTERN, $type)) {
+            return false;
+        }
+        // Media types are case-insensitive (RFC 9110 §8.3.1).
+        $essence = strtolower(trim(explode(';', $type, 2)[0]));
+
+        return \in_array($essence, self::INERT_TYPES, true) || 1 === preg_match('#^application/[^/]+\+json$#D', $essence);
     }
 
     private static function isPath(string $path): bool

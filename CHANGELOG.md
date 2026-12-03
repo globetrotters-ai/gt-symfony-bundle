@@ -15,12 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   homepage `Link` relations and the API catalog relations. When it does, the
   bundle pulls and serves exactly those files, in that order, so a discovery
   file Globetrotters adds needs no bundle release. A path must be one or more
-  `[A-Za-z0-9._-]` segments, and one the bundle or a Symfony application
-  answers itself (robots.txt, the generated sitemap and API catalog, `_profiler`,
-  a route of the application) is refused. A file cached by an earlier pull that
+  `[A-Za-z0-9._-]` segments, a Content-Type must be inert (`text/plain`,
+  `text/markdown`, `application/json` or `application/*+json`: never HTML,
+  XML, SVG or script on the customer's origin), and a path the bundle or a
+  Symfony application answers itself (robots.txt, the generated sitemap and
+  API catalog, `_profiler`, a route of the application) is refused. A file cached by an earlier pull that
   the set leaves out keeps serving until the origin answers 404 for it. A
   marker without `served`, with an unknown schema version or with a malformed
-  member keeps the compiled tables, exactly as before.
+  member, or one over 64 entries, keeps the compiled tables, exactly as
+  before.
 - **The origin marker can name the breadcrumb's host.** Its `presenceOrigin`
   (`scheme://host[:port]`, lower case) is used for the subdomain breadcrumb
   when present; without it the host is derived from `ai.json` as before.

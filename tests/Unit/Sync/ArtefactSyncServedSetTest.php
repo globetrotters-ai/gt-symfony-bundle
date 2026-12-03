@@ -217,6 +217,42 @@ final class ArtefactSyncServedSetTest extends TestCase
         self::assertNull($this->serve('/_profiler/latest'));
     }
 
+    public function testAnActiveContentTypeIsNeitherPulledNorServed(): void
+    {
+        $this->serveBodies();
+        $this->fetcher->on('/index.html', FetchResult::http(200, '<script>alert(1)</script>'));
+        $this->fetcher->on('/logo.svg', FetchResult::http(200, '<svg onload="alert(1)"/>'));
+        $this->serveMarker(['served' => self::served([
+            'llms.txt' => 'text/plain; charset=utf-8',
+            'index.html' => 'text/html; charset=utf-8',
+            'logo.svg' => 'image/svg+xml',
+            'schema.json' => 'application/ld+json; charset=utf-8',
+        ])]);
+
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        self::assertSame([ContentTypes::VERSION_MARKER, 'llms.txt', 'schema.json'], $this->requested());
+        self::assertNull($this->serve('/index.html'));
+        self::assertNull($this->serve('/logo.svg'));
+        self::assertStringStartsWith('application/ld+json; charset=utf-8 ', (string) $this->serve('/schema.json'));
+    }
+
+    public function testAnOversizeMemberKeepsTheCompiledTables(): void
+    {
+        $this->serveBodies();
+        $files = ServedSet::compiled()->files();
+        for ($i = \count($files); $i <= ServedSet::MAX_ENTRIES; ++$i) {
+            $files['extra-'.$i.'.txt'] = 'text/plain';
+        }
+        self::assertCount(ServedSet::MAX_ENTRIES + 1, $files);
+        $this->serveMarker(['served' => self::served($files)]);
+
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        self::assertSame(array_merge([ContentTypes::VERSION_MARKER], ServedSet::compiled()->paths()), $this->requested());
+        self::assertEquals(ServedSet::compiled(), $this->cache->served());
+    }
+
     public function testAPathTheHostAppRoutesIsRefusedUnlessItIsCompiled(): void
     {
         $routes = new RouteCollection();

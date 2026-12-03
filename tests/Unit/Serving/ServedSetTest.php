@@ -155,6 +155,13 @@ final class ServedSetTest extends TestCase
         yield 'header injection' => ["text/plain\r\nSet-Cookie: a=b"];
         yield 'parameter without value' => ['text/plain; charset'];
         yield 'two slashes' => ['text/plain/x'];
+        yield 'HTML' => ['text/html; charset=utf-8'];
+        yield 'SVG' => ['image/svg+xml'];
+        yield 'XML' => ['application/xml'];
+        yield 'XHTML' => ['application/xhtml+xml'];
+        yield 'JavaScript' => ['text/javascript'];
+        yield 'JSON as a text subtype' => ['text/json'];
+        yield 'a +json lookalike' => ['application/json+xml'];
         yield 'trailing newline' => ["text/plain\n"];
     }
 
@@ -165,6 +172,85 @@ final class ServedSetTest extends TestCase
         $served['files']['extra.txt'] = $type;
 
         self::assertSame(self::served()['files'], ServedSet::fromMarker($served)?->files());
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function inertContentTypes(): iterable
+    {
+        yield 'plain text' => ['text/plain; charset=utf-8'];
+        yield 'Markdown' => ['text/markdown; charset=utf-8'];
+        yield 'JSON' => ['application/json'];
+        yield 'JSON-LD' => ['application/ld+json; charset=utf-8'];
+        yield 'a vendor +json' => ['application/vnd.acme+json'];
+        yield 'upper case' => ['Application/JSON'];
+    }
+
+    #[DataProvider('inertContentTypes')]
+    public function testAnInertContentTypeIsAccepted(string $type): void
+    {
+        $served = self::served();
+        $served['files']['extra.json'] = $type;
+
+        self::assertSame($type, ServedSet::fromMarker($served)?->contentType('extra.json'));
+    }
+
+    public function testAnHtmlOrSvgFileIsDroppedAndTheRestKept(): void
+    {
+        $served = self::served();
+        $served['files']['index.html'] = 'text/html; charset=utf-8';
+        $served['files']['logo.svg'] = 'image/svg+xml';
+        $served['files']['schema.json'] = 'application/ld+json; charset=utf-8';
+        $served['aliases']['home'] = 'index.html';
+
+        $set = ServedSet::fromMarker($served);
+
+        self::assertNotNull($set);
+        self::assertSame(self::served()['files'] + ['schema.json' => 'application/ld+json; charset=utf-8'], $set->files());
+        self::assertSame(self::served()['aliases'], $set->aliases());
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function members(): iterable
+    {
+        yield 'files' => ['files'];
+        yield 'aliases' => ['aliases'];
+        yield 'linkRels' => ['linkRels'];
+        yield 'catalogRels' => ['catalogRels'];
+    }
+
+    #[DataProvider('members')]
+    public function testAMemberOverSixtyFourEntriesIsIgnoredWhole(string $member): void
+    {
+        $atCap = self::withEntries($member, ServedSet::MAX_ENTRIES);
+        self::assertNotNull(ServedSet::fromMarker($atCap), '64 entries are fine');
+
+        self::assertNull(ServedSet::fromMarker(self::withEntries($member, ServedSet::MAX_ENTRIES + 1)));
+    }
+
+    /**
+     * The fixture with ``$member`` holding exactly ``$count`` well-formed entries.
+     *
+     * @return array<string, mixed>
+     */
+    private static function withEntries(string $member, int $count): array
+    {
+        $served = self::served();
+        $entries = [];
+        for ($i = 0; $i < $count; ++$i) {
+            $entries += match ($member) {
+                'files' => ['f'.$i.'.txt' => 'text/plain'],
+                'aliases' => ['a'.$i => 'llms.txt'],
+                'linkRels' => [$i => ['path' => 'llms.txt', 'rel' => 'r'.$i]],
+                default => [$i => ['path' => 'llms.txt', 'rel' => 'r'.$i, 'type' => 'text/plain']],
+            };
+        }
+        $served[$member] = $entries;
+
+        return $served;
     }
 
     public function testParametersAndQuotedValuesAreAccepted(): void
