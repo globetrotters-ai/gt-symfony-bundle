@@ -9,8 +9,11 @@ use Globetrotters\AiPresenceBundle\Analytics\DroppedCounter;
 use Globetrotters\AiPresenceBundle\Analytics\Event;
 use Globetrotters\AiPresenceBundle\Analytics\EventBuffer;
 use Globetrotters\AiPresenceBundle\Analytics\NdjsonEventStore;
+use Globetrotters\AiPresenceBundle\Analytics\ProducerInputs;
+use Globetrotters\AiPresenceBundle\Analytics\Uuid;
 use Globetrotters\AiPresenceBundle\Tests\Support\TempDirectory;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Clock\MockClock;
 
 final class EventBufferTest extends TestCase
 {
@@ -40,6 +43,20 @@ final class EventBufferTest extends TestCase
 
         self::assertSame(['a', 'b'], array_map(static fn (Event $e): string => $e->id(), $this->buffer->claim(10)));
         self::assertSame(2, $this->buffer->count());
+    }
+
+    public function testASyncedEventBoundIsHeldOnAppendNotOnlyAtFlush(): void
+    {
+        $directory = new BufferDirectory($this->dir);
+        $inputs = new ProducerInputs($directory, new MockClock('2026-12-03 10:00:00', 'UTC'));
+        self::assertTrue($inputs->store('v1', null, ['bufferEvents' => 3]));
+        $buffer = new EventBuffer($this->store, $this->dropped, $inputs);
+
+        foreach (range(1, 5) as $index) {
+            $buffer->append(new Event(Uuid::v4(), '2026-12-03T10:00:0'.$index.'Z', '/llms.txt', 'GPTBot/1.2', '203.0.113.7', '', 200, 10));
+            self::assertLessThanOrEqual(3, $buffer->count());
+        }
+        self::assertSame(2, $buffer->droppedPending());
     }
 
     public function testOverflowDropsOldestAndCountsTheLoss(): void

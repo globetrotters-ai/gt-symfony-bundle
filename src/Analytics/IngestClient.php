@@ -22,7 +22,7 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
  * The token is passed as a Bearer credential and appears nowhere else — not in
  * a log line, not in an error message, not on the returned result.
  */
-final class IngestClient implements IngestTransportInterface
+final class IngestClient implements IngestTransportInterface, LimitsAwareTransportInterface
 {
     /**
      * Longer than the pull side's 5s, and deliberately so: this runs after the
@@ -146,10 +146,13 @@ final class IngestClient implements IngestTransportInterface
         return \strlen(self::toWire($json));
     }
 
-    public function wireCap(?Limits $limits = null): int
+    public function wireCap(): int
     {
-        $limits ??= Limits::compiled();
+        return $this->wireCapFor(Limits::compiled());
+    }
 
+    public function wireCapFor(Limits $limits): int
+    {
         return self::gzipAvailable() ? $limits->compressedBodyBytes() : $limits->bodyBytes();
     }
 

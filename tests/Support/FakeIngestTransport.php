@@ -6,7 +6,6 @@ namespace Globetrotters\AiPresenceBundle\Tests\Support;
 
 use Globetrotters\AiPresenceBundle\Analytics\IngestResult;
 use Globetrotters\AiPresenceBundle\Analytics\IngestTransportInterface;
-use Globetrotters\AiPresenceBundle\Analytics\Limits;
 use Globetrotters\AiPresenceBundle\Analytics\RangesFetch;
 
 /**
@@ -90,9 +89,9 @@ final class FakeIngestTransport implements IngestTransportInterface
         return intdiv(\strlen($json), $this->compressionRatio);
     }
 
-    public function wireCap(?Limits $limits = null): int
+    public function wireCap(): int
     {
-        return $this->wireCap ?? ($limits ?? Limits::compiled())->bodyBytes();
+        return $this->wireCap ?? self::MAX_BODY_BYTES;
     }
 
     /**

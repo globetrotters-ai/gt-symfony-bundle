@@ -15,7 +15,6 @@ use Globetrotters\AiPresenceBundle\Analytics\FlushGate;
 use Globetrotters\AiPresenceBundle\Analytics\FlushOutcome;
 use Globetrotters\AiPresenceBundle\Analytics\IngestResult;
 use Globetrotters\AiPresenceBundle\Analytics\IngestTransportInterface;
-use Globetrotters\AiPresenceBundle\Analytics\Limits;
 use Globetrotters\AiPresenceBundle\Analytics\NdjsonEventStore;
 use Globetrotters\AiPresenceBundle\Analytics\RangesFetch;
 use Globetrotters\AiPresenceBundle\GlobetrottersAiPresenceBundle;
@@ -365,7 +364,7 @@ final class FlusherTest extends TestCase
                 return \strlen($json);
             }
 
-            public function wireCap(?Limits $limits = null): int
+            public function wireCap(): int
             {
                 return self::MAX_BODY_BYTES;
             }

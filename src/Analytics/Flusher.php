@@ -282,6 +282,17 @@ final class Flusher
         return $claimed;
     }
 
+    /**
+     * The transport's wire cap under this run's limits, or its own compiled
+     * cap when it predates them.
+     */
+    private function wireCap(): int
+    {
+        return $this->transport instanceof LimitsAwareTransportInterface
+            ? $this->transport->wireCapFor($this->limits())
+            : $this->transport->wireCap();
+    }
+
     private function limits(): Limits
     {
         return $this->limits ?? $this->inputs?->limits() ?? Limits::compiled();
@@ -352,7 +363,7 @@ final class Flusher
         // never sent.
         return '' !== $json
             && \strlen($json) <= $this->limits()->bodyBytes()
-            && $this->transport->wireSize($json) <= $this->transport->wireCap($this->limits());
+            && $this->transport->wireSize($json) <= $this->wireCap();
     }
 
     /**

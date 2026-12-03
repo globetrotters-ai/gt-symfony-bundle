@@ -19,6 +19,13 @@ final class EventBuffer
     public const MAX_EVENTS = 5000;
     public const MAX_BYTES = 524288;
 
+    /**
+     * A lower bound on one buffered line's size (a real one is ~147 bytes or more):
+     * a file this many bytes per event or smaller cannot hold more events
+     * than the bound.
+     */
+    public const MIN_LINE_BYTES = 140;
+
     public function __construct(
         private readonly EventStoreInterface $store,
         private readonly DroppedCounter $dropped,
@@ -40,9 +47,17 @@ final class EventBuffer
         // a 20-char timestamp, one of the fixed paths, plus the JSON keys), so
         // 5000 events cannot fit inside 512KB and the byte bound always trips
         // first. trim() still enforces both, for the case this reasoning is
-        // wrong (synced limits with a tighter event count, say), and every
-        // flush prunes before it claims.
-        if ($this->store->sizeBytes() > $this->limits()->bufferBytes()) {
+        // wrong, and every flush prunes before it claims.
+        //
+        // Synced limits can reverse it: a bufferEvents below
+        // bufferBytes / MIN_LINE_BYTES lets the count bound trip first. Then
+        // the lines are counted, but only once the file is big enough to
+        // hold that many lines, so a small buffer still costs one stat().
+        $limits = $this->limits();
+        $size = $this->store->sizeBytes();
+        if ($size > $limits->bufferBytes()
+            || ($size > $limits->bufferEvents() * self::MIN_LINE_BYTES && $this->store->count() > $limits->bufferEvents())
+        ) {
             $this->prune();
         }
 
