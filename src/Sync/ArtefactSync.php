@@ -118,12 +118,28 @@ final class ArtefactSync
             return $this->fail(['Every artefact came back empty; keeping the last good bundle.']);
         }
 
+        // Over the listed files only, as the backend hashes its publish: a
+        // file kept below is not part of it, and has a hash of its own.
+        $contentHash = $this->contentHash($files);
+
         // Only once the required set is complete: a failed pull keeps the
         // whole last good generation, kept files included.
         [$kept, $served] = $this->keepUnlisted($baseUrl, $served);
+        $keptHash = [] === $kept ? '' : $this->contentHash($kept);
         $files += $kept;
 
-        $contentHash = $this->contentHash($files);
+        // The marker is read again now the files are in. If the publish moved
+        // meanwhile, the bodies may belong to either one and the set followed
+        // is the older one: storing that would pair a marker with files and
+        // routes it does not describe. A failed pull, so the last good bundle
+        // keeps serving and the next poll pulls again. A second read that
+        // fails says nothing, and the pull goes on.
+        $latest = $this->client->fetch($baseUrl.'/'.ContentTypes::VERSION_MARKER);
+        if (null !== $this->decodeMarker($latest)
+            && (null === $this->decodeMarker($markerResult) || $latest->body() !== $markerResult->body())) {
+            return $this->fail(['The presence was republished during this refresh; keeping the last good bundle until the next one.']);
+        }
+
         $marker = $this->resolveVersionMarker($markerResult, $contentHash);
 
         $files[ContentTypes::VERSION_MARKER] = $marker['body'];
@@ -134,6 +150,7 @@ final class ArtefactSync
         // differ on every run, reporting a spurious "changed" even for
         // byte-identical content.
         $previousHash = (string) $this->options->state()['content_hash'];
+        $previousKeptHash = (string) $this->options->state()['kept_hash'];
         $reason = '';
         $this->poolLog?->clear();
         try {
@@ -170,6 +187,7 @@ final class ArtefactSync
             // later checkLatest() finds a newer upstream marker.
             'latest_version' => $marker['version'],
             'content_hash' => $contentHash,
+            'kept_hash' => $keptHash,
             'last_refresh' => $this->clock->now()->getTimestamp(),
             'last_error' => '',
             // Who pulled, so gt:status can tell a pool the web does not read
@@ -184,7 +202,9 @@ final class ArtefactSync
         // reports it as <lastmod>, and a daily refresh that changed nothing
         // must not restamp every URL as fresh. A first pull counts as a change,
         // so an install that has never seen one still gets a date.
-        if ($previousHash !== $contentHash) {
+        // A kept file refreshed, or dropped on a 404, is a change too.
+        $changed = $previousHash !== $contentHash || $previousKeptHash !== $keptHash;
+        if ($changed) {
             $state['content_changed_at'] = $this->clock->now()->getTimestamp();
         }
 
@@ -193,7 +213,7 @@ final class ArtefactSync
         $this->reportBreadcrumbOrigin($marker['body'], $files['ai.json'] ?? null);
         $this->reportRouted();
 
-        return new SyncResult(true, $previousHash !== $contentHash, $marker['version'], []);
+        return new SyncResult(true, $changed, $marker['version'], []);
     }
 
     /**

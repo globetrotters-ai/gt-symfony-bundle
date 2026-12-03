@@ -58,6 +58,7 @@ final class OptionsTest extends TestCase
             'installed_version' => '',
             'latest_version' => '',
             'content_hash' => '',
+            'kept_hash' => '',
             'indexnow_key' => '',
             'last_refresh' => 0,
             'content_changed_at' => 0,

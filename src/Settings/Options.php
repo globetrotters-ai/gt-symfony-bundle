@@ -23,6 +23,9 @@ final class Options implements ResetInterface
         'installed_version' => '',
         'latest_version' => '',
         'content_hash' => '',
+        // Over the files kept until a 404 (see ArtefactSync::keepUnlisted()),
+        // which content_hash leaves out as the backend's publish hash does.
+        'kept_hash' => '',
         // This environment's IndexNow key, learned from the synced version
         // marker so the apex can serve it at ``/<key>.txt``. State rather than
         // a configuration value: it is issued per environment by the presence
