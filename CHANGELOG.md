@@ -25,8 +25,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   member, or one over 64 entries, keeps the compiled tables, exactly as
   before.
 - **The origin marker can name the breadcrumb's host.** Its `presenceOrigin`
-  (`scheme://host[:port]`, lower case) is used for the subdomain breadcrumb
+  (`scheme://host[:port]`, lower case, valid DNS labels, port 1-65535) is used for the subdomain breadcrumb
   when present; without it the host is derived from `ai.json` as before.
+- **A marker cannot vouch for the customer's domain.** The `served` set
+  refuses the site's own root files (`ads.txt`, `security.txt`, `sitemap.xml`,
+  `favicon.ico`, …), every `.well-known` file that speaks for the domain to a
+  third party (app links, OpenID and OAuth metadata, WebFinger, MTA-STS,
+  security.txt, …) and the ACME, PKI validation, Matrix and OpenPGP
+  directories, whatever their case.
+- **A publish during a refresh fails it.** The marker is read again once
+  every file is in; if it changed, or appeared, the last good bundle keeps
+  serving and the next poll pulls the new publish whole.
+- **A file kept until a 404 counts as content.** Refreshing or dropping one
+  moves the sitemap's change date. The content hash stays the publish's own,
+  over the files the marker lists.
+- **A file left out for an application route is logged.** A refresh names
+  the files the marker lists that the bundle does not serve because the
+  application routes those paths itself; with a catch-all route that is
+  every file Globetrotters adds beyond the compiled set.
+- **An unreadable marker keeps the last served set.** When the marker
+  cannot be fetched or parsed, the refresh pulls the set it followed last
+  time rather than the compiled tables, which could require files a smaller
+  published set no longer has.
 - **A breadcrumb that turns itself off says why.** Under the
   `subdomain_breadcrumb` profile, a refresh after which no presence origin can
   be determined logs one warning with the reason.

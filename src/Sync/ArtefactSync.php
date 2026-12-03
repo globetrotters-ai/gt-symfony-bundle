@@ -39,6 +39,14 @@ final class ArtefactSync
      */
     private const DUE_SLACK_SECONDS = 900;
 
+    /**
+     * Paths this run left out because the host application routes them,
+     * reported once the pull succeeds.
+     *
+     * @var list<string>
+     */
+    private array $routed = [];
+
     public function __construct(
         private readonly FetcherInterface $client,
         private readonly ArtefactCache $cache,
@@ -67,6 +75,8 @@ final class ArtefactSync
         if (!self::isFetchable($baseUrl)) {
             return $this->fail([\sprintf('website_url must be an https:// URL, got "%s"; nothing was fetched and the last good bundle keeps serving.', $baseUrl)]);
         }
+
+        $this->routed = [];
 
         // First, since its served set decides what else to pull.
         $markerResult = $this->client->fetch($baseUrl.'/'.ContentTypes::VERSION_MARKER);
@@ -108,12 +118,28 @@ final class ArtefactSync
             return $this->fail(['Every artefact came back empty; keeping the last good bundle.']);
         }
 
+        // Over the listed files only, as the backend hashes its publish: a
+        // file kept below is not part of it, and has a hash of its own.
+        $contentHash = $this->contentHash($files);
+
         // Only once the required set is complete: a failed pull keeps the
         // whole last good generation, kept files included.
         [$kept, $served] = $this->keepUnlisted($baseUrl, $served);
+        $keptHash = [] === $kept ? '' : $this->contentHash($kept);
         $files += $kept;
 
-        $contentHash = $this->contentHash($files);
+        // The marker is read again now the files are in. If the publish moved
+        // meanwhile, the bodies may belong to either one and the set followed
+        // is the older one: storing that would pair a marker with files and
+        // routes it does not describe. A failed pull, so the last good bundle
+        // keeps serving and the next poll pulls again. A second read that
+        // fails says nothing, and the pull goes on.
+        $latest = $this->client->fetch($baseUrl.'/'.ContentTypes::VERSION_MARKER);
+        if (null !== $this->decodeMarker($latest)
+            && (null === $this->decodeMarker($markerResult) || $latest->body() !== $markerResult->body())) {
+            return $this->fail(['The presence was republished during this refresh; keeping the last good bundle until the next one.']);
+        }
+
         $marker = $this->resolveVersionMarker($markerResult, $contentHash);
 
         $files[ContentTypes::VERSION_MARKER] = $marker['body'];
@@ -124,6 +150,7 @@ final class ArtefactSync
         // differ on every run, reporting a spurious "changed" even for
         // byte-identical content.
         $previousHash = (string) $this->options->state()['content_hash'];
+        $previousKeptHash = (string) $this->options->state()['kept_hash'];
         $reason = '';
         $this->poolLog?->clear();
         try {
@@ -160,6 +187,7 @@ final class ArtefactSync
             // later checkLatest() finds a newer upstream marker.
             'latest_version' => $marker['version'],
             'content_hash' => $contentHash,
+            'kept_hash' => $keptHash,
             'last_refresh' => $this->clock->now()->getTimestamp(),
             'last_error' => '',
             // Who pulled, so gt:status can tell a pool the web does not read
@@ -174,15 +202,18 @@ final class ArtefactSync
         // reports it as <lastmod>, and a daily refresh that changed nothing
         // must not restamp every URL as fresh. A first pull counts as a change,
         // so an install that has never seen one still gets a date.
-        if ($previousHash !== $contentHash) {
+        // A kept file refreshed, or dropped on a 404, is a change too.
+        $changed = $previousHash !== $contentHash || $previousKeptHash !== $keptHash;
+        if ($changed) {
             $state['content_changed_at'] = $this->clock->now()->getTimestamp();
         }
 
         $this->options->updateState($state);
         $this->failure?->clear();
         $this->reportBreadcrumbOrigin($marker['body'], $files['ai.json'] ?? null);
+        $this->reportRouted();
 
-        return new SyncResult(true, $previousHash !== $contentHash, $marker['version'], []);
+        return new SyncResult(true, $changed, $marker['version'], []);
     }
 
     /**
@@ -269,25 +300,61 @@ final class ArtefactSync
     }
 
     /**
-     * The set this pull follows: the marker's ``served`` member when it is
-     * usable, minus any path the host application routes itself, else the
-     * compiled tables.
+     * The set this pull follows, minus any path the host application routes
+     * itself.
+     *
+     * A readable marker decides: its ``served`` member when usable, the
+     * compiled tables when it has none (an older origin, or a rollback). A
+     * marker that cannot be read (unreachable, 5xx, oversize, not JSON) says
+     * nothing either way, so the pull follows the set it followed last time,
+     * which is the compiled tables until a marker has ever carried one.
+     * Falling to the compiled tables there would require files a smaller
+     * published set no longer has, and abort the whole pull.
      *
      * @param array<string, mixed>|null $marker
      */
     private function servedSet(?array $marker): ServedSet
     {
-        $served = null === $marker ? null : ServedSet::fromMarker($marker['served'] ?? null);
-        if (null === $served) {
-            return ServedSet::compiled();
-        }
+        $served = null === $marker
+            ? $this->cache->served()
+            : ServedSet::fromMarker($marker['served'] ?? null) ?? ServedSet::compiled();
 
         // A compiled path is served whatever the app routes, as it always has
         // been (Router pre-empts a catch-all on purpose). A path only the
         // marker names must not shadow a page of the site. Best effort with no
         // request; Router asks again with the real one.
-        return $served->filter(fn (string $path): bool => ServedSet::isCompiledPath($path)
-            || !($this->routes?->claims($path) ?? false));
+        return $served->filter(fn (string $path): bool => !$this->isRouted($path));
+    }
+
+    /**
+     * Whether a path only the marker names is one the host application
+     * routes, noting it for {@see self::reportRouted()}.
+     */
+    private function isRouted(string $path): bool
+    {
+        if (ServedSet::isCompiledPath($path) || !($this->routes?->claims($path) ?? false)) {
+            return false;
+        }
+        $this->routed[] = $path;
+
+        return true;
+    }
+
+    /**
+     * Say which files the marker names that this install does not serve
+     * because the application routes those paths itself. An app with a
+     * catch-all route claims every one, and would otherwise never learn why a
+     * file Globetrotters added is missing from its apex.
+     */
+    private function reportRouted(): void
+    {
+        if ([] === $this->routed) {
+            return;
+        }
+
+        $this->logger?->warning('Globetrotters AI presence: not serving {paths}, which the application routes itself (a catch-all route claims every path).', [
+            'paths' => implode(', ', array_map(static fn (string $path): string => '/'.$path, array_unique($this->routed))),
+        ]);
     }
 
     /**
@@ -313,7 +380,7 @@ final class ArtefactSync
             }
             // A route the app has gained since wins over keep-until-404, as it
             // does over a path the marker lists (see servedSet()).
-            if (!ServedSet::isCompiledPath($path) && ($this->routes?->claims($path) ?? false)) {
+            if ($this->isRouted($path)) {
                 continue;
             }
             $cached = $this->cache->get($path);

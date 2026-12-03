@@ -131,6 +131,24 @@ final class ServedSetTest extends TestCase
         yield 'the page-view endpoint' => ['.well-known/globetrotters/pv'];
         yield 'the Symfony profiler' => ['_profiler/latest'];
         yield 'the web debug toolbar' => ['_wdt/abc'];
+        yield 'app links' => ['.well-known/assetlinks.json'];
+        yield 'iOS app association' => ['.well-known/apple-app-site-association'];
+        yield 'OpenID configuration' => ['.well-known/openid-configuration'];
+        yield 'OAuth server metadata' => ['.well-known/oauth-authorization-server'];
+        yield 'WebFinger' => ['.well-known/webfinger'];
+        yield 'MTA-STS policy' => ['.well-known/mta-sts.txt'];
+        yield 'security.txt' => ['.well-known/security.txt'];
+        yield 'security.txt, other case' => ['.well-known/Security.TXT'];
+        yield 'root security.txt' => ['security.txt'];
+        yield 'ads.txt' => ['ads.txt'];
+        yield 'app-ads.txt' => ['app-ads.txt'];
+        yield 'the site sitemap' => ['sitemap.xml'];
+        yield 'favicon' => ['favicon.ico'];
+        yield '.htaccess' => ['.htaccess'];
+        yield 'an ACME challenge' => ['.well-known/acme-challenge/token'];
+        yield 'a PKI validation file' => ['.well-known/pki-validation/fileauth.txt'];
+        yield 'Matrix delegation' => ['.well-known/matrix/server'];
+        yield 'an OpenPGP key' => ['.well-known/openpgpkey/hu/abc'];
     }
 
     #[DataProvider('rejectedPaths')]
@@ -304,6 +322,24 @@ final class ServedSetTest extends TestCase
         self::assertNull(ServedSet::fromMarker($set->toArray()), 'a marker this size is still refused');
         self::assertEquals($set, ServedSet::fromStored($set->toArray()));
         self::assertNull(ServedSet::fromStored(['schemaVersion' => 2] + $set->toArray()), 'every other rule still holds');
+    }
+
+    public function testADomainTrustAliasIsDroppedToo(): void
+    {
+        $served = self::served();
+        $served['aliases']['.well-known/security.txt'] = 'llms.txt';
+        $served['aliases']['.well-known/acme-challenge/x'] = 'llms.txt';
+
+        self::assertSame(self::served()['aliases'], ServedSet::fromMarker($served)?->aliases());
+    }
+
+    public function testACatalogRelNamedAfterALinksetKeyIsDropped(): void
+    {
+        $served = self::served();
+        $served['catalogRels'][] = ['path' => 'llms.txt', 'rel' => 'anchor', 'type' => 'text/plain'];
+        $served['catalogRels'][] = ['path' => 'llms.txt', 'rel' => 'item', 'type' => 'text/plain'];
+
+        self::assertSame(array_column(self::served()['catalogRels'], 'rel'), array_column(ServedSet::fromMarker($served)?->catalogRels() ?? [], 1));
     }
 
     public function testAnAliasIsKeptOnlyForAServedTarget(): void

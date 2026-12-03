@@ -33,6 +33,22 @@ final class FakeFetcher implements FetcherInterface
         return $this;
     }
 
+    /** @var array<string, \Closure(): void> */
+    private array $after = [];
+
+    /**
+     * Run ``$effect`` once, right after the next request ending in ``$suffix``
+     * is answered: a publish landing mid-pull, say.
+     *
+     * @param \Closure(): void $effect
+     */
+    public function after(string $suffix, \Closure $effect): self
+    {
+        $this->after[$suffix] = $effect;
+
+        return $this;
+    }
+
     public function fallback(FetchResult $result): self
     {
         $this->fallback = $result;
@@ -44,12 +60,20 @@ final class FakeFetcher implements FetcherInterface
     {
         $this->requested[] = $url;
 
+        $answer = $this->fallback;
         foreach ($this->responses as $suffix => $result) {
             if (str_ends_with($url, $suffix)) {
-                return $result;
+                $answer = $result;
+                break;
+            }
+        }
+        foreach ($this->after as $suffix => $effect) {
+            if (str_ends_with($url, $suffix)) {
+                unset($this->after[$suffix]);
+                $effect();
             }
         }
 
-        return $this->fallback;
+        return $answer;
     }
 }

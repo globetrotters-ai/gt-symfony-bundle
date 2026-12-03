@@ -53,9 +53,56 @@ final class ServedSet
         ApiCatalog::PATH,
         Sitemap::PATH,
         'robots.txt',
+        // The site's own files at the root, some of which vouch for the
+        // domain (ads.txt names who may sell its inventory). Served by the
+        // web server when the site has them, so the bundle only ever sees the
+        // request when it has not: a marker must not supply one then.
+        'sitemap.xml',
+        'sitemap_index.xml',
+        'favicon.ico',
+        '.htaccess',
+        'ads.txt',
+        'app-ads.txt',
+        'security.txt',
+        'keybase.txt',
+        'bingsiteauth.xml',
+        // Files that vouch for the domain to a third party: app links, sign-in,
+        // identity, mail policy, federation. Serving one from a marker would
+        // let whoever controls website_url speak for the customer's domain.
+        '.well-known/apple-app-site-association',
+        '.well-known/apple-developer-merchantid-domain-association',
+        '.well-known/assetlinks.json',
+        '.well-known/change-password',
+        '.well-known/did.json',
+        '.well-known/did-configuration.json',
+        '.well-known/gpc.json',
+        '.well-known/host-meta',
+        '.well-known/host-meta.json',
+        '.well-known/keybase.txt',
+        '.well-known/microsoft-identity-association.json',
+        '.well-known/mta-sts.txt',
+        '.well-known/nodeinfo',
+        '.well-known/oauth-authorization-server',
+        '.well-known/oauth-protected-resource',
+        '.well-known/openid-configuration',
+        '.well-known/openid-federation',
+        '.well-known/passkey-endpoints',
+        '.well-known/security.txt',
+        '.well-known/webauthn',
+        '.well-known/webfinger',
     ];
 
-    private const RESERVED_PREFIXES = ['.well-known/globetrotters/'];
+    /**
+     * Directories of the same kind: certificate validation (ACME, PKI),
+     * Matrix delegation, OpenPGP keys, and the bundle's own endpoints.
+     */
+    private const RESERVED_PREFIXES = [
+        '.well-known/acme-challenge/',
+        '.well-known/pki-validation/',
+        '.well-known/matrix/',
+        '.well-known/openpgpkey/',
+        '.well-known/globetrotters/',
+    ];
 
     /**
      * The only media types a marker may name, besides ``application/*+json``.
@@ -199,7 +246,10 @@ final class ServedSet
             \assert(\is_array($entry));
             [$path, $rel, $type] = [$entry['path'], $entry['rel'], $entry['type']];
             \assert(\is_string($path) && \is_string($rel) && \is_string($type));
-            if (self::isServablePath($path) && self::isToken($rel) && self::isContentType($type)) {
+            // ``anchor`` and ``item`` are the linkset entry's own keys
+            // (ApiCatalog): a relation of that name would clobber them.
+            if (self::isServablePath($path) && self::isToken($rel) && 'anchor' !== $rel && 'item' !== $rel
+                && self::isContentType($type)) {
                 $keptCatalogRels[] = [$path, $rel, $type];
             }
         }
@@ -342,11 +392,14 @@ final class ServedSet
      */
     public static function isServablePath(string $path): bool
     {
-        if (!self::isPath($path) || \in_array($path, self::RESERVED, true) || str_starts_with($path, '_')) {
+        // Case-insensitively: a web server on a case-insensitive filesystem,
+        // or a client, may not tell Security.txt from security.txt.
+        $lower = strtolower($path);
+        if (!self::isPath($path) || \in_array($lower, self::RESERVED, true) || str_starts_with($path, '_')) {
             return false;
         }
         foreach (self::RESERVED_PREFIXES as $prefix) {
-            if (str_starts_with($path, $prefix)) {
+            if (str_starts_with($lower, $prefix)) {
                 return false;
             }
         }

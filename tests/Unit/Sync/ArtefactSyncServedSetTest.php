@@ -132,11 +132,116 @@ final class ArtefactSyncServedSetTest extends TestCase
     }
 
     /**
-     * @return list<string> the requested paths, without the origin
+     * @return list<string> the requested paths, without the origin and without
+     *                      the closing second read of the marker
+     *                      ({@see self::testTheMarkerIsReadAgainAfterTheFiles()})
      */
     private function requested(): array
     {
-        return array_map(static fn (string $url): string => substr($url, \strlen(self::BASE_URL) + 1), $this->fetcher->requested);
+        $paths = array_map(static fn (string $url): string => substr($url, \strlen(self::BASE_URL) + 1), $this->fetcher->requested);
+        if (\count($paths) > 1 && ContentTypes::VERSION_MARKER === end($paths)) {
+            array_pop($paths);
+        }
+
+        return $paths;
+    }
+
+    public function testTheMarkerIsReadAgainAfterTheFiles(): void
+    {
+        $this->serveBodies();
+        $this->serveMarker([]);
+
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        self::assertSame(ContentTypes::VERSION_MARKER, substr((string) end($this->fetcher->requested), \strlen(self::BASE_URL) + 1));
+        self::assertCount(\count(self::BODIES) + 2, $this->fetcher->requested);
+    }
+
+    /**
+     * A publish that lands between the two reads may have mixed its files with
+     * the previous one's: the pull fails and the last good bundle stays.
+     */
+    public function testAPublishDuringThePullFailsItAndKeepsTheLastGoodBundle(): void
+    {
+        $this->serveBodies();
+        $this->serveMarker([]);
+        self::assertTrue($this->sync()->run()->isSuccess());
+        $before = $this->options->state()['installed_version'];
+
+        $this->fetcher->on('/llms.txt', FetchResult::http(200, 'republished'));
+        $this->fetcher->after('/llms.txt', fn () => $this->serveMarker(['contentHash' => 'next']));
+        $result = $this->sync()->run();
+
+        self::assertFalse($result->isSuccess());
+        self::assertStringContainsString('republished during this refresh', implode(' ', $result->errors()));
+        self::assertSame(self::BODIES['llms.txt'], $this->cache->get('llms.txt'));
+        self::assertSame($before, $this->options->state()['installed_version']);
+    }
+
+    /**
+     * No marker when the pull started, one by its end: the bodies may span the
+     * publish that created it.
+     */
+    public function testAMarkerAppearingDuringThePullFailsIt(): void
+    {
+        $this->serveBodies();
+        $this->fetcher->on('/'.ContentTypes::VERSION_MARKER, FetchResult::http(404, ''));
+        $this->fetcher->on('/llms.txt', FetchResult::http(200, 'hello'));
+        $this->fetcher->after('/llms.txt', fn () => $this->serveMarker([]));
+
+        self::assertFalse($this->sync()->run()->isSuccess());
+        self::assertFalse($this->cache->hasAny());
+    }
+
+    /**
+     * A second read that fails says nothing about the publish: the pull goes on.
+     */
+    public function testAFailedSecondReadOfTheMarkerDoesNotFailThePull(): void
+    {
+        $this->serveBodies();
+        $this->serveMarker([]);
+        $this->fetcher->on('/llms.txt', FetchResult::http(200, 'hello'));
+        $this->fetcher->after('/llms.txt', fn () => $this->fetcher->on('/'.ContentTypes::VERSION_MARKER, FetchResult::http(503, '')));
+
+        self::assertTrue($this->sync()->run()->isSuccess());
+        self::assertSame('2026-12-03-090000', $this->options->state()['installed_version']);
+    }
+
+    /**
+     * Kept files are not part of the backend's publish, so they stay out of
+     * content_hash, but a refreshed or dropped one is still a change.
+     */
+    public function testAKeptFileMovesTheChangeDateButNotTheContentHash(): void
+    {
+        $this->serveBodies();
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        $files = ServedSet::compiled()->files();
+        unset($files['AGENTS.md']);
+        $this->serveMarker(['served' => self::served($files)]);
+        self::assertTrue($this->sync()->run()->isSuccess());
+        $listedHash = $this->options->state()['content_hash'];
+        $keptHash = $this->options->state()['kept_hash'];
+        self::assertNotSame('', $keptHash);
+
+        // Nothing moved: unchanged.
+        $this->clock->modify('+1 day');
+        self::assertFalse($this->sync()->run()->hasChanged());
+
+        // Only the kept file moved: a change, same content hash.
+        $this->clock->modify('+1 day');
+        $this->fetcher->on('/AGENTS.md', FetchResult::http(200, "# Acme v2\n"));
+        $result = $this->sync()->run();
+        self::assertTrue($result->hasChanged());
+        self::assertSame($listedHash, $this->options->state()['content_hash']);
+        self::assertNotSame($keptHash, $this->options->state()['kept_hash']);
+        self::assertSame($this->clock->now()->getTimestamp(), $this->options->state()['content_changed_at']);
+
+        // Dropped on a 404: a change, kept hash cleared.
+        $this->fetcher->on('/AGENTS.md', FetchResult::http(404, ''));
+        self::assertTrue($this->sync()->run()->hasChanged());
+        self::assertSame('', $this->options->state()['kept_hash']);
+        self::assertSame($listedHash, $this->options->state()['content_hash']);
     }
 
     public function testAMarkerWithoutServedPullsExactlyTheCompiledSet(): void
@@ -272,6 +377,11 @@ final class ArtefactSyncServedSetTest extends TestCase
         // catch-all claims, as it always has been.
         self::assertSame([ContentTypes::VERSION_MARKER, 'llms.txt'], $this->requested());
         self::assertSame(['llms.txt'], $this->cache->served()->paths());
+
+        // Said once, naming the path, so a catch-all app learns why.
+        self::assertCount(1, $this->logger->records);
+        self::assertSame('warning', $this->logger->records[0][0]);
+        self::assertStringContainsString('not serving /about, which the application routes itself', $this->logger->records[0][1]);
     }
 
     /**
@@ -398,6 +508,60 @@ final class ArtefactSyncServedSetTest extends TestCase
         $value = (new LinkHeader($this->cache, $this->options))->value();
         self::assertStringNotContainsString('globetrotters-apex-version', $value);
         self::assertStringContainsString('</llms.txt>; rel="service-doc"', $value);
+    }
+
+    /**
+     * An unreadable marker says nothing about the set, so the pull follows the
+     * one it followed last time rather than the compiled tables, which would
+     * require files a smaller published set no longer has.
+     */
+    public function testAnUnreadableMarkerFollowsTheLastStoredSet(): void
+    {
+        $this->serveBodies();
+        $this->serveMarker(['served' => self::served(['llms.txt' => 'text/plain; charset=utf-8', 'ai.json' => 'application/json; charset=utf-8'])]);
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        $this->fetcher->on('/'.ContentTypes::VERSION_MARKER, FetchResult::http(503, ''));
+        $this->fetcher->on('/.well-known/mcp.json', FetchResult::http(404, ''));
+        $this->fetcher->on('/llms.txt', FetchResult::http(200, 'republished'));
+        $this->fetcher->requested = [];
+
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        self::assertSame([ContentTypes::VERSION_MARKER, 'llms.txt', 'ai.json'], $this->requested());
+        self::assertSame('republished', $this->cache->get('llms.txt'));
+        self::assertSame(['llms.txt', 'ai.json'], $this->cache->served()->paths());
+    }
+
+    /**
+     * Without a set ever stored, an unreadable marker means the compiled
+     * tables, exactly as before.
+     */
+    public function testAnUnreadableMarkerWithNoStoredSetFollowsTheCompiledTables(): void
+    {
+        $this->serveBodies();
+        $this->fetcher->on('/'.ContentTypes::VERSION_MARKER, FetchResult::http(503, ''));
+
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        self::assertSame(array_merge([ContentTypes::VERSION_MARKER], ServedSet::compiled()->paths()), $this->requested());
+    }
+
+    /**
+     * A readable marker without ``served`` (an older origin, or a rollback)
+     * still means the compiled tables, whatever was stored before.
+     */
+    public function testAReadableMarkerWithoutServedFollowsTheCompiledTables(): void
+    {
+        $this->serveBodies();
+        $this->serveMarker(['served' => self::served(['llms.txt' => 'text/plain; charset=utf-8'])]);
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        $this->serveMarker([]);
+        $this->fetcher->requested = [];
+        self::assertTrue($this->sync()->run()->isSuccess());
+
+        self::assertSame(array_merge([ContentTypes::VERSION_MARKER], ServedSet::compiled()->paths()), $this->requested());
     }
 
     public function testAFileTheSetLeavesOutKeepsServingUntilTheOriginAnswers404(): void

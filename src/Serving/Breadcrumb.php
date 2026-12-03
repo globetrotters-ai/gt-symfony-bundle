@@ -96,7 +96,12 @@ final class Breadcrumb
     {
         $decoded = json_decode((string) $marker, true);
         $value = \is_array($decoded) ? ($decoded['presenceOrigin'] ?? null) : null;
-        if (!\is_string($value) || 1 !== preg_match('#^https?://[a-z0-9.-]+(?::[0-9]{1,5})?$#D', $value)) {
+        // Dot-separated DNS labels (no empty label, none starting or ending
+        // with a hyphen) and a port from 1 to 65535.
+        $label = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
+        if (!\is_string($value)
+            || 1 !== preg_match('#^https?://'.$label.'(?:\.'.$label.')*(?::([0-9]{1,5}))?$#D', $value, $match)
+            || (isset($match[1]) && ((int) $match[1] < 1 || (int) $match[1] > 65535))) {
             return '';
         }
 
@@ -179,9 +184,10 @@ final class Breadcrumb
      *
      * The test is the cache (or {@see ContentTypes::has()} without one) rather
      * than a hardcoded split, so a file added to the served set starts
-     * resolving locally on its own. This
-     * matches ``Breadcrumbs::href()`` in gt-wordpress-plugin exactly — the two
-     * must stay behaviourally aligned.
+     * resolving locally on its own. The cache holds exactly the files of the
+     * served set it was pulled against, so this is the served set *and* the
+     * cache, which is what ``Breadcrumbs::href()`` in gt-wordpress-plugin
+     * tests — the two must stay behaviourally aligned.
      *
      * Root-relative, not path-relative: {@see Router} matches the raw request
      * path, so the artefacts answer at the domain root, and a root-relative href
