@@ -2,6 +2,7 @@
 # config/ must ship: GlobetrottersAiPresenceBundle::getPath() points the bundle
 # at the repo root, so config/*.php is loaded from there.
 /.github                export-ignore
+/bin                    export-ignore
 /.context               export-ignore
 /tests                  export-ignore
 /.gitattributes         export-ignore
