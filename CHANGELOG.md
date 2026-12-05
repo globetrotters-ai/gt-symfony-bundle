@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `make sync-vectors` (`bin/sync-conformance-vectors.sh`) re-vendors the
+  backend's apex conformance vectors byte for byte, and a test fails when the
+  vendored copy differs from a backend checkout beside this repo (skipped
+  without one, so in CI). Development only: nothing ships to installs.
+
 ## [0.14.0] - 2026-12-03
 
 ### Added

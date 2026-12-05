@@ -483,6 +483,7 @@ The page-view script, when you have turned the counter on, is placed the same wa
 ```bash
 make install   # composer update
 make ci        # php-cs-fixer + phpstan + phpunit (unit + integration)
+make sync-vectors  # re-vendor the backend's conformance vectors from a checkout beside this repo
 ```
 
 The integration suite boots a real `HttpKernel` with a catch-all "antagonist" controller and a network-free fake fetcher, proving route pre-emption, robots decoration, raw-HTML JSON-LD, and stale-serve end to end. It also covers the reporting lane: capture through a live kernel, the console and `kernel.terminate` flush lanes, the buffer under forked concurrent writers, and the no-store headers surviving Symfony's own `HttpCache`.

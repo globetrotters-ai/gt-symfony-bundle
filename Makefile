@@ -1,4 +1,4 @@
-.PHONY: install test test-unit test-integration stan cs cs-fix ci release
+.PHONY: install test test-unit test-integration stan cs cs-fix ci sync-vectors release
 
 install:
 	composer update --prefer-dist --no-interaction --no-progress
@@ -22,6 +22,10 @@ cs-fix:
 	vendor/bin/php-cs-fixer fix
 
 ci: cs stan test
+
+# Re-vendors tests/Fixtures/apex-conformance-vectors.json from a backend checkout.
+sync-vectors:
+	bin/sync-conformance-vectors.sh $(ARGS)
 
 # Tags vX.Y.Z and pushes it; .github/workflows/release.yml does the rest.
 release:
